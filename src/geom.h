@@ -102,8 +102,9 @@ int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
  * The layout is absent if the last sector of a track cannot be read on
  * any of the first three cylinders, nor the second side on any of
  * them, nor any of three sectors of the last cylinder.  The disk is
- * larger if the sector after a track's last can be read, or a side or
- * (in a 1.2M drive) a cylinder 79 that the layout does not have.
+ * larger if the sector after a track's last can be read, or a side, or
+ * the cylinder after the layout's last (or, in a 1.2M drive, cylinder
+ * 79 for a layout of 40) where the drive is known to have one.
  * Anything short of that is left to --geometry: one unreadable sector
  * proves nothing, and the boot sector's numbers are not asked.  As in
  * geometry_detect, no cylinder past the first few is read in a drive

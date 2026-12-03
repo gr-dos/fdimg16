@@ -283,8 +283,10 @@ given:
   the second side or the last cylinder cannot be read anywhere it
   looks, the disk lacks that layout; if a sector past the end of a
   track, or a side or cylinder the layout does not have, can be read,
-  the disk has more than the image would replace. Either way nothing
-  is written.
+  the disk has more than the image would replace: `--geometry=60/2/18`
+  is refused on a disk of 80 cylinders, of which it would replace 60.
+  Either way nothing is written. The cylinder after the layout's last
+  is read only where the drive is known to have one.
 - The image file cannot be on the disk being written.
 
 Every sector of the image is written, in both modes: an image made with

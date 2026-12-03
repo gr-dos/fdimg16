@@ -250,6 +250,22 @@ static unsigned char most_sectors(int type, const struct geometry *max)
     return most;
 }
 
+/* The cylinders a drive of this type has, whose BIOS gave `max`: 0 if
+ * neither says.  As in most_sectors, never more than the BIOS gives. */
+static unsigned drive_cylinders(int type, const struct geometry *max)
+{
+    unsigned most;
+
+    switch (type) {
+    case DRIVE_UNKNOWN: most = 0;  break;
+    case DRIVE_360K:    most = 40; break;
+    default:            most = 80; break;
+    }
+    if (max->cylinders != 0 && (max->cylinders < most || most == 0))
+        most = max->cylinders;
+    return most;
+}
+
 static int detect(unsigned char drive, unsigned retries, struct detected *d,
                   struct geometry *named);
 
@@ -372,6 +388,7 @@ int geometry_check(unsigned char drive, unsigned retries,
     int type = disk_drive_type(drive, &max);
     unsigned s = g->sectors;
     unsigned last = g->cylinders - 1;
+    unsigned next;
     unsigned i;
     int cylinders_known = type != DRIVE_UNKNOWN || max.cylinders != 0;
 
@@ -420,6 +437,20 @@ int geometry_check(unsigned char drive, unsigned retries,
         if (g->cylinders <= 42 && type == DRIVE_1200K &&
             probe(drive, retries, 79, 0, 1) == ST_OK)
             return CHECK_LARGER;
+        /* No cylinder after the last: 60 cylinders written to a disk
+         * of 80 would leave 20 of the old disk.  The cylinder after
+         * the layout's is read only where the drive has one: never
+         * past what the BIOS gives or the drive's type has, and in a
+         * 1.2M drive, which may step twice for a layout of 42 or fewer,
+         * only where twice the cylinder is on the drive too. */
+        next = g->cylinders;
+        if (next < drive_cylinders(type, &max) &&
+            !(type == DRIVE_1200K && next <= 42 && next * 2 >= 80)) {
+            for (i = 0; i < 3; i++)
+                where[i][0] = next;
+            if (any_readable(drive, retries, where, 3))
+                return CHECK_LARGER;
+        }
     }
     return changed ? CHECK_CHANGED : CHECK_OK;
 }

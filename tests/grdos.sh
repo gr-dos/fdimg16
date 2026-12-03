@@ -354,15 +354,21 @@ cp src.img $s/b.img
 mkdisk small.img 720
 cp hd0.img $s/hd.img
 mcopy -i "$s/hd.img@@$HD_OFFSET" small.img ::SMALL.IMG || exit 2
+head -c $((60 * 2 * 18 * 512)) src.img > sixty.img
+mcopy -i "$s/hd.img@@$HD_OFFSET" sixty.img ::SIXTY.IMG || exit 2
 cat > $s/steps.txt <<'EOS'
 fdimg write c:\small.img b: --yes >c:\o1.txt
 call rc 1
 fdimg write c:\small.img b: --yes --geometry=720K >c:\o2.txt
 call rc 2
+fdimg write c:\sixty.img b: --yes --geometry=60/2/18 >c:\o3.txt
+call rc 3
 EOS
 boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
 rc 1 1
 rc 2 1
+# 3: sixty of the disk's eighty cylinders
+rc 3 1
 check "$s: the disk was not written" cmp -s $s/b.img src.img
 
 # Other names for the floppy: SUBST, JOIN and ASSIGN.  The image is

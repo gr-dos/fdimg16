@@ -1011,6 +1011,112 @@ static int write_as(int type, int disk, int image, unsigned long *writes)
     return status;
 }
 
+/* Puts a blank disk laid out as *dg in drive A:, of type `type`, and
+ * writes an image of c cylinders (with the disk's heads and sectors) to
+ * it with --geometry saying so.  Returns the exit status; *writes is
+ * the BIOS writes made. */
+static int write_cylinders(int type, const struct geometry *dg, unsigned c,
+                           unsigned long *writes)
+{
+    struct geometry ig = *dg;
+    unsigned char *d = zeros(dg);
+    unsigned char *i;
+    char option[32];
+    int status;
+
+    ig.cylinders = (unsigned char)c;
+    i = patterned(&ig);
+    sprintf(option, "--geometry=%u/%u/%u", c, (unsigned)ig.heads,
+            (unsigned)ig.sectors);
+    spit(img, i, BYTES(&ig));
+    mock_insert(0, type, dg, d);
+    status = run("", "write", img, "a:", "-y", option, NULL);
+    *writes = mock.drive[0].writes;
+    if (status == EXIT_OK)
+        CHECK(memcmp(mock.drive[0].data, i, BYTES(&ig)) == 0);
+    else
+        CHECK(memcmp(mock.drive[0].data, d, BYTES(dg)) == 0);
+    free(d);
+    free(i);
+    return status;
+}
+
+/* --geometry with fewer cylinders than the disk has: the write would
+ * replace the first of them and leave the rest.  Refused wherever the
+ * drive is known to have the cylinder after the layout's last. */
+static void test_write_fewer_cylinders(void)
+{
+    static const struct geometry g60 = { 60, 2, 18 };
+    static const struct geometry g30 = { 30, 2, 9 };
+    static const struct geometry g60hd = { 60, 2, 15 };
+    static const struct geometry g42 = { 42, 2, 9 };
+    static const struct geometry *G360 = &formats[3].geometry;
+    static const struct geometry *G1200 = &formats[5].geometry;
+    struct mock_drive *a = &mock.drive[0];
+    unsigned long writes;
+
+    mock_reset();
+
+    CHECK(write_cylinders(DRIVE_1440K, G1440, 60, &writes) == EXIT_ERROR);
+    CHECK(has(err, "formatted for more than --geometry says"));
+    CHECK(has(err, "Nothing was written") && writes == 0);
+    CHECK(a->highest_cylinder == 60);
+    CHECK(write_cylinders(DRIVE_1440K, G1440, 79, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_1440K, G1440, 41, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_2880K, G1440, 60, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_720K, G720, 60, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_1200K, G1200, 60, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_360K, G360, 30, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    CHECK(write_cylinders(DRIVE_360K, G360, 39, &writes) == EXIT_ERROR);
+    CHECK(writes == 0);
+    /* a 40-track disk in a 1.2M drive, which may step twice */
+    CHECK(write_cylinders(DRIVE_1200K, G360, 30, &writes) == EXIT_ERROR);
+    CHECK(writes == 0 && a->highest_cylinder < 80);
+
+    /* one sector of the next cylinder that cannot be read is not the
+     * end of the disk */
+    {
+        unsigned char *d = zeros(G1440);
+        unsigned char *i = patterned(&g60);
+
+        spit(img, i, BYTES(&g60));
+        mock_insert(0, DRIVE_1440K, G1440, d);
+        a->read_fault[60 * 36] = ST_CRC;
+        CHECK(run("", "write", img, "a:", "-y", "--geometry=60/2/18",
+                  NULL) == EXIT_ERROR);
+        CHECK(has(err, "formatted for more than") && a->writes == 0);
+        free(d);
+        free(i);
+    }
+
+    /* a disk that has the cylinders --geometry says and no more */
+    CHECK(write_cylinders(DRIVE_1440K, &g60, 60, &writes) == EXIT_OK);
+    CHECK(writes != 0);
+    CHECK(write_cylinders(DRIVE_1200K, &g60hd, 60, &writes) == EXIT_OK);
+    CHECK(write_cylinders(DRIVE_360K, &g30, 30, &writes) == EXIT_OK);
+    CHECK(write_cylinders(DRIVE_1200K, &g30, 30, &writes) == EXIT_OK);
+
+    /* Where the drive's cylinders are not known, none past the layout
+     * is read: the count is --geometry's word, as before. */
+    CHECK(write_cylinders(DRIVE_UNKNOWN, G360, 30, &writes) == EXIT_OK);
+    CHECK(a->highest_cylinder == 29);
+    /* Nor is cylinder 80 of a 1.2M drive, where a 40-track layout's
+     * cylinder 40 would be if the drive steps twice: 40 of 42 go on. */
+    CHECK(write_cylinders(DRIVE_1200K, &g42, 40, &writes) == EXIT_OK);
+    CHECK(a->highest_cylinder == 79);
+    /* nor a cylinder the drive does not have */
+    CHECK(write_cylinders(DRIVE_360K, G360, 40, &writes) == EXIT_OK);
+    CHECK(a->highest_cylinder == 39);
+    CHECK(write_cylinders(DRIVE_1440K, G1440, 80, &writes) == EXIT_OK);
+    CHECK(a->highest_cylinder == 79);
+}
+
 /* --geometry says what a disk is when that cannot be found.  It does
  * not get a disk written that plainly is something else. */
 static void test_write_geometry(void)
@@ -1571,6 +1677,7 @@ int main(void)
     test_write_safeguards();
     test_read_replace();
     test_write_geometry();
+    test_write_fewer_cylinders();
     test_write_failures();
     test_verify();
     test_geometry();
