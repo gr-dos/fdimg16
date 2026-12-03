@@ -674,7 +674,7 @@ static void test_write_safeguards(void)
     CHECK(has(err, "not ready"));
     CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
           EXIT_ERROR);
-    CHECK(has(err, "not ready") && has(err, "Nothing was written"));
+    CHECK(has(err, "not ready"));
 
     /* no such drive, and a fixed disk, whatever else is said */
     mock.floppies = 1;
@@ -716,11 +716,32 @@ static void test_write_failures(void)
     CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
     CHECK(has(out, "Write failed: sectors 486 to 503 (from cylinder 13, "
                    "head 1, sector 1): data error (CRC)"));
-    CHECK(has(err, "only part of the image: 486 of 2880"));
+    CHECK(has(err, "may now hold part of the image: 486 of 2880 sectors "
+                   "are known to be written"));
     CHECK(fdimg_stats.done == 486);
     CHECK(!has(out, "Sectors written"));
     /* four tries of that track, by default */
     CHECK(a->writes == 27 + 4);
+
+    /* The first write fails at its sixth sector, after the BIOS has
+     * written five: nothing is known to be written, and FDIMG must not
+     * say that nothing was. */
+    mock_insert(0, DRIVE_1440K, G1440, blank);
+    a->write_fault[5] = ST_CRC;
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(fdimg_stats.done == 0);
+    CHECK(memcmp(a->data, image, 5 * SECTOR) == 0);
+    CHECK(memcmp(a->data, blank, BYTES(G1440)) != 0);
+    CHECK(!has(err, "Nothing was written") && !has(out, "Nothing was"));
+    CHECK(has(err, "may now hold part of the image: 0 of 2880 sectors "
+                   "are known to be written"));
+    CHECK(has(err, "may have changed more"));
+    /* the same when the drive stops answering at the first write */
+    mock_insert(0, DRIVE_1440K, G1440, blank);
+    a->write_fault[0] = ST_TIMEOUT;
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(!has(err, "Nothing was written"));
+    CHECK(has(err, "may now hold part of the image: 0 of 2880"));
 
     /* a write that goes wrong without an error: --verify finds it */
     mock_insert(0, DRIVE_1440K, G1440, blank);

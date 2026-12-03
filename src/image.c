@@ -832,7 +832,8 @@ int cmd_write(const struct options *o)
     unsigned char *buf = disk_buffer();
     unsigned long bytes;
     unsigned total, lba;
-    unsigned written = 0;
+    unsigned written = 0;       /* sectors of writes that succeeded */
+    int attempted = 0;          /* a write has been asked of the BIOS */
     char name[3];
     int type;
     int fd;
@@ -926,8 +927,15 @@ int cmd_write(const struct options *o)
         if (!read_image(o, fd, n))
             goto fail;
         memcpy(buf, filebuf, n * SECTOR);
+        /* From here the disk may be changed, whatever the BIOS then
+         * says: a write of several sectors that fails may have written
+         * some of them.  Only a write-protected disk is known to have
+         * been left alone. */
+        attempted = 1;
         st = io_tries(DISK_WRITE, o, &g, lba, n, buf, o->retries + 1);
         if (st != ST_OK) {
+            if (st == ST_WRITE_PROTECT && written == 0)
+                attempted = 0;
             progress_break();
             if (drive_failure(st)) {
                 not_ready(o, st);
@@ -995,12 +1003,13 @@ fail:
     progress_break();
     close(fd);
     fdimg_stats.done = written;
-    if (written != 0) {
-        out_str(stderr, "The disk now holds only part of the image: ");
+    if (attempted) {
+        out_str(stderr, "The disk may now hold part of the image: ");
         out_num(stderr, written);
         out_str(stderr, " of ");
         out_num(stderr, total);
-        out_str(stderr, " sectors were written.\n");
+        out_str(stderr, " sectors are known to be written,\nand a write "
+                        "that failed may have changed more.\n");
     } else {
         out_str(stderr, "Nothing was written.\n");
     }

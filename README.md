@@ -242,8 +242,11 @@ allocated sectors is not supported.
 
 A write that fails is retried like a read. If it still fails, `WRITE`
 stops, reports the sectors and the BIOS's status, and says how many
-sectors of the disk had been written: the disk is then part old and
-part new. A write-protected disk is reported as such and left alone.
+sectors are known to be written: the disk is then part old and part
+new. That count is of the writes that succeeded; a write of a whole
+track that failed may have changed some of its sectors too, so FDIMG
+says "Nothing was written" only when it never asked the BIOS to write,
+or the disk is write-protected.
 
 `--verify` reads back each track after writing it and compares it with
 the image, reporting differences as `VERIFY` does. The exit status is 4
