@@ -407,7 +407,7 @@ The build is reproducible: the same sources and toolchain give the same
 
 ## Tests
 
-There are three layers, because no single one can show everything:
+There are several layers, because no single one can show everything:
 
 - **Host unit tests** (`make unit`, part of `make test`). Everything
   except `src/biosdisk.c` is compiled for the host and run against
@@ -454,6 +454,24 @@ There are three layers, because no single one can show everything:
   so a fault that never fired fails the test, and that it gave the
   vector back. `FDIMG.EXE` has no test code in it: it is the released
   program that is run.
+
+- **Sprocket** (`make test-sprocket`; needs `cargo`, and fetches
+  Sprocket). `--allocated` is meant to keep exactly what Sprocket's
+  allocated-only imaging keeps, so the two are compared.
+  `tests/xfixtures.c` makes FAT12 floppies that are the same every
+  time: files on every format, an empty and a full disk, a sector after
+  the last whole cluster, reserved sectors, one FAT, FAT copies that
+  disagree, bad and reserved clusters and chains no directory names,
+  file slack, and FAT, directory and data sectors that cannot be read.
+  Each is imaged by FDIMG's own code (`tests/allocimg.c`, a host build)
+  and by Sprocket's planner at a pinned commit (`tests/sprocket`), and
+  the two whole images must be the same byte for byte. Malformed disks
+  (a dozen kinds of bad boot sector, and one that cannot be read) must
+  be refused by both. One disk is refused by FDIMG alone, by design: a
+  FAT16 volume. Sectors that cannot be read are zeros in both images;
+  that is this test's convention for comparing what is kept, not a
+  statement of what Sprocket writes for them. This is a development
+  and CI check: `FDIMG.EXE` contains nothing of Sprocket.
 
 Emulators have no marginal disks, worn drives or PC/XT BIOS: FDIMG has
 not yet been run on physical machines.

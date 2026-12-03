@@ -116,10 +116,31 @@ build/fault.com: tests/fault.asm
 	@mkdir -p build
 	$(NASM) -f bin -o $@ $<
 
+# Not part of make test either: it needs cargo, and fetches Sprocket.
+# FDIMG's allocated-only images against Sprocket's, byte for byte
+# (tests/sprocket.sh).
+CARGO ?= cargo
+XCHECK = build/xcheck/release/fdimg-xcheck
+
+build/xfixtures: tests/xfixtures.c tests/mkfat.h src/fdimg.h
+	@mkdir -p build
+	$(HOSTCC) $(HOSTCFLAGS) -Isrc -Itests -o $@ tests/xfixtures.c
+
+build/allocimg: tests/allocimg.c tests/mockdisk.c tests/mockfile.c $(CORE) $(HDRS) $(UNIT_HDRS)
+	@mkdir -p build
+	$(HOSTCC) $(HOSTCFLAGS) -DFDIMG_NO_MAIN -Isrc -Itests -o $@ tests/allocimg.c tests/mockdisk.c tests/mockfile.c $(CORE)
+
+$(XCHECK): tests/sprocket/Cargo.toml tests/sprocket/Cargo.lock tests/sprocket/src/main.rs
+	$(CARGO) build --release --locked --manifest-path tests/sprocket/Cargo.toml \
+	  --target-dir build/xcheck
+
+test-sprocket: build/xfixtures build/allocimg $(XCHECK)
+	sh tests/sprocket.sh build/xfixtures build/allocimg $(XCHECK)
+
 # Keeps the fetched libc16, Open Watcom and GR-DOS (build/libc16,
 # build/tools, build/grdos).
 clean:
 	rm -rf *.o *.obj *.err fdimg.exe \
 	  $(filter-out build/libc16 build/libc16.zip build/tools build/grdos,$(wildcard build/*))
 
-.PHONY: unit dostest test test-grdos test-sanitize clean
+.PHONY: unit dostest test test-grdos test-sprocket test-sanitize clean

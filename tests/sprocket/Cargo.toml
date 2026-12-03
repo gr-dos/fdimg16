@@ -1,0 +1,13 @@
+# The Sprocket side of tests/sprocket.sh: Sprocket's own planner of
+# allocated-only images, at a pinned commit, run over the fixtures
+# FDIMG is run over.  A development and CI check only; nothing of
+# FDIMG.EXE depends on it.
+[package]
+name = "fdimg-xcheck"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+sprocket = { git = "https://github.com/plicease/sprocket", rev = "afa05f5eadb50a4e98b7d21cc8ac6dfa0ab45d80" }

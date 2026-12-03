@@ -42,6 +42,11 @@ jobs:
       - name: Test on GR-DOS
         run: make test-grdos
 
+      # FDIMG's allocated-only images against Sprocket's planner, at the
+      # commit tests/sprocket/Cargo.toml pins, byte for byte.
+      - name: Cross-check allocated images with Sprocket
+        run: make test-sprocket
+
       # The same sources and toolchain give the same fdimg.exe.
       - name: Check the build is reproducible
         run: |
