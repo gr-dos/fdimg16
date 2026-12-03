@@ -1276,6 +1276,24 @@ static void test_write_failures(void)
     CHECK(has(err, "may now hold part of the image: 0 of 2880 sectors "
                    "are known to be written"));
     CHECK(has(err, "may have changed more"));
+    /* The same when the try after that finds the disk write-protected:
+     * that try wrote nothing, but the one before it did. */
+    mock_insert(0, DRIVE_1440K, G1440, blank);
+    a->write_fault[5] = ST_CRC;
+    a->protect_after = 1;
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(a->writes == 2);
+    CHECK(has(err, "is write-protected"));
+    CHECK(memcmp(a->data, image, 5 * SECTOR) == 0);
+    CHECK(!has(err, "Nothing was written") && !has(out, "Nothing was"));
+    CHECK(has(err, "may now hold part of the image: 0 of 2880 sectors "
+                   "are known to be written"));
+    /* ... and after whole tracks were written, as it always was */
+    mock_insert(0, DRIVE_1440K, G1440, blank);
+    a->protect_after = 3;
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(has(err, "is write-protected") && !has(err, "Nothing was written"));
+    CHECK(has(err, "54 of 2880 sectors are known to be written"));
     /* the same when the drive stops answering at the first write */
     mock_insert(0, DRIVE_1440K, G1440, blank);
     a->write_fault[0] = ST_TIMEOUT;

@@ -234,19 +234,25 @@ static void unreadable(const struct geometry *g, unsigned lba,
  * Not ready and write-protected are not tried again.  Nor is a disk
  * change: by the time a command reads or writes, disk_geometry has
  * settled which disk it is about, so a change means another disk, and
- * trying again would read or write that one. */
+ * trying again would read or write that one.  *first, if not null, is
+ * given the status of the first try: the last may not be the only
+ * thing that happened. */
 static unsigned char io_tries(unsigned char op, const struct options *o,
                               const struct geometry *g, unsigned lba,
                               unsigned count, unsigned char *buf,
-                              unsigned tries)
+                              unsigned tries, unsigned char *first)
 {
     unsigned char status = ST_OK;
+    int tried = 0;
 
     while (tries > 0) {
         status = disk_io(op, o->drive, lba / g->sectors / g->heads,
                          (unsigned char)(lba / g->sectors % g->heads),
                          (unsigned char)(lba % g->sectors + 1),
                          (unsigned char)count, buf);
+        if (!tried && first != NULL)
+            *first = status;
+        tried = 1;
         if (status == ST_OK)
             return ST_OK;
         disk_reset(o->drive);
@@ -310,7 +316,7 @@ static int read_run(const struct options *o, const struct geometry *g,
     unsigned i;
 
     st = io_tries(DISK_READ, o, g, lba, count, buf,
-                  count == 1 ? o->retries + 1 : o->retries ? 2 : 1);
+                  count == 1 ? o->retries + 1 : o->retries ? 2 : 1, NULL);
     if (st == ST_OK) {
         memset(status, ST_OK, count);
         return 0;
@@ -318,7 +324,7 @@ static int read_run(const struct options *o, const struct geometry *g,
     for (i = 0; i < count && !fatal_status(st); i++) {
         if (count > 1)
             st = io_tries(DISK_READ, o, g, lba + i, 1, buf + i * SECTOR,
-                          o->retries + 1);
+                          o->retries + 1, NULL);
         status[i] = st;
     }
     if (fatal_status(st)) {
@@ -1030,6 +1036,7 @@ int cmd_write(const struct options *o)
     unsigned total, lba;
     unsigned written = 0;       /* sectors of writes that succeeded */
     int attempted = 0;          /* a write has been asked of the BIOS */
+    unsigned char first = ST_OK;        /* how a chunk's first try went */
     char name[3];
     int type;
     int fd;
@@ -1159,12 +1166,15 @@ int cmd_write(const struct options *o)
         memcpy(buf, filebuf, n * SECTOR);
         /* From here the disk may be changed, whatever the BIOS then
          * says: a write of several sectors that fails may have written
-         * some of them.  Only a write-protected disk is known to have
-         * been left alone. */
+         * some of them.  Only a disk that was write-protected at the
+         * very first try is known to have been left alone: a try that
+         * failed otherwise may have written, whatever a later one
+         * says. */
         attempted = 1;
-        st = io_tries(DISK_WRITE, o, &g, lba, n, buf, o->retries + 1);
+        st = io_tries(DISK_WRITE, o, &g, lba, n, buf, o->retries + 1,
+                      &first);
         if (st != ST_OK) {
-            if (st == ST_WRITE_PROTECT && written == 0)
+            if (first == ST_WRITE_PROTECT && written == 0)
                 attempted = 0;
             progress_break();
             if (fatal_status(st)) {

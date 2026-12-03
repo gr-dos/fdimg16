@@ -23,6 +23,10 @@
 ;       not found, 6 disk changed, 128 not ready, 3 write-protected)
 ;   p   a partial write: the sectors before S are written, and then the
 ;       call fails with STATUS.  S must not be 0.
+;   w   as p for the matched calls, and every matched call after them
+;       fails as write-protected (status 3) and writes nothing: a disk
+;       that a write changed and a later try will not touch.  S must
+;       not be 0.
 ;   k   Ctrl-C is typed (put in the BIOS keyboard buffer, with DOS's
 ;       BREAK on so that the next DOS call sees it), and the call is
 ;       made.  STATUS is not used.
@@ -290,7 +294,7 @@ new13:
         jmp .pass
 .noskip:
         cmp word [cs:p_count], 0
-        je .pass
+        je .spent
         cmp word [cs:p_count], 65535
         je .all
         dec word [cs:p_count]
@@ -304,8 +308,10 @@ new13:
         cmp byte [cs:action], 'k'
         je .key
         cmp byte [cs:action], 'p'
+        je .part
+        cmp byte [cs:action], 'w'
         jne .error
-        ; the sectors before S really are written
+.part:  ; the sectors before S really are written
         push ax
         push cx
         mov al, [cs:p_s]
@@ -317,10 +323,15 @@ new13:
         call far [cs:old13]
 .none:  pop ax
 .error: mov ah, [cs:p_status]
-        mov al, 0
+.fail:  mov al, 0
         sti
         stc
         retf 2
+
+.spent: cmp byte [cs:action], 'w'
+        jne .pass
+        mov ah, 3
+        jmp .fail
 
 .key:   push ax
         push bx

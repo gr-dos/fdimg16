@@ -144,7 +144,9 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
                (unsigned)sector + count - 1 > d->media.sectors) {
         return ST_NOT_FOUND;
     }
-    if (op == DISK_WRITE && d->write_protect)
+    if (op == DISK_WRITE &&
+        (d->write_protect ||
+         (d->protect_after != 0 && d->writes > d->protect_after)))
         return ST_WRITE_PROTECT;
 
     for (i = 0; i < count; i++) {

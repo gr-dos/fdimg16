@@ -25,6 +25,9 @@ struct mock_drive {
     int swapped;
     unsigned long swap_writes;
     int write_protect;
+    /* The disk becomes write-protected once this many writes have
+     * been asked for (0 for never). */
+    unsigned long protect_after;
     /* As an emulator's BIOS may be: function 08h gives the disk's own
      * geometry, not the drive's, and a read is of whatever sector the
      * numbers work out to, with no check against the disk's layout. */

@@ -299,7 +299,9 @@ sectors are known to be written: the disk is then part old and part
 new. That count is of the writes that succeeded; a write of a whole
 track that failed may have changed some of its sectors too, so FDIMG
 says "Nothing was written" only when it never asked the BIOS to write,
-or the disk is write-protected.
+or the first write it asked for was refused as write-protected. A disk
+found write-protected at a later try, after a write that failed some
+other way, gets the warning: the earlier write may have changed it.
 
 `--verify` reads back each track after writing it and compares it with
 the image, reporting differences as `VERIFY` does. The exit status is 4
@@ -445,7 +447,8 @@ There are several layers, because no single one can show everything:
   fail: a CRC error or a missing sector at a given cylinder, head and
   sector, once or every time; a disk change, from a read or write or
   from a change line; a drive that stops answering; a write that
-  writes part of a track and then fails; and Ctrl-C, typed into the
+  writes part of a track and then fails, and one that is then refused
+  as write-protected; and Ctrl-C, typed into the
   BIOS keyboard buffer at a given call. The tests check the exit
   status, the messages (`FAULT` sends standard error to the output
   file), the image byte for byte with the one sector filled, the

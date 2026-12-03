@@ -516,9 +516,11 @@ fdimg verify b: c:\src.img >c:\o13.txt
 call rc 13
 a:\fault p 1 3 0 0 6 0 65535 16 a:\fdimg.exe write c:\new.img b: --yes >c:\o14.txt
 call rc 14
+a:\fault w 1 3 0 0 6 0 1 16 a:\fdimg.exe write c:\new.img b: --yes >c:\o15.txt
+call rc 15
 EOS
 boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
-for n in 1 2 3 4 5 6 7 8 9 10 11 14; do
+for n in 1 2 3 4 5 6 7 8 9 10 11 14 15; do
     says $n "vector restored"
 done
 # 1: a sector with a CRC error.  The track is read twice and the sector
@@ -601,6 +603,17 @@ says 14 "may have changed more"
 check "$s step 14: does not say nothing was written" \
     sh -c "! grep -q 'Nothing was written' $s/O14.TXT"
 check "$s step 14: four writes tried" [ "$(field 14 fired)" = 4 ]
+# 15: the first write fails at its sixth sector, after five are written,
+# and the try after it finds the disk write-protected.  That is the
+# error, and it is not tried again; but the try before it wrote.
+rc 15 1
+says 15 "is write-protected"
+says 15 "0 of 2880 sectors are known to be written"
+says 15 "may have changed more"
+check "$s step 15: does not say nothing was written" \
+    sh -c "! grep -q 'Nothing was written' $s/O15.TXT"
+check "$s step 15: one partial write" [ "$(field 15 fired)" = 1 ]
+check "$s step 15: and one refused" [ "$(field 15 writes)" = 2 ]
 { head -c $((5 * 512)) new.img; tail -c +$((5 * 512 + 1)) src.img; } > want.img
 check "$s step 14: five sectors of the disk were written" \
     cmp -s $s/b.img want.img
