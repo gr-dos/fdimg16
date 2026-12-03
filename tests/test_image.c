@@ -840,6 +840,29 @@ static void test_geometry(void)
     CHECK(has(err, "does not take 1.2M disks"));
     free(disk);
 
+    /* A drive the BIOS cannot describe (a PC's or XT's), with a 720K
+     * disk whose boot sector says so: FDIMG does not go to cylinder 79
+     * on the boot sector's word, and does on --geometry's. */
+    {
+        static const struct layout l720 =
+            { { 80, 2, 9 }, 2, 1, 2, 112, 3, 0xF9 };
+        unsigned char *d720 = mkfat(&l720, used, 1);
+
+        mock_reset();
+        mock_insert(0, DRIVE_UNKNOWN, G720, d720);
+        remove(img);
+        CHECK(run("", "read", "a:", img, NULL) == EXIT_ERROR);
+        CHECK(has(err, "may have 40 or 80 cylinders"));
+        CHECK(has(err, "--geometry") && !exists(img));
+        CHECK(mock.drive[0].highest_cylinder == 0);
+        CHECK(run("", "info", "a:", NULL) == EXIT_ERROR);
+        CHECK(mock.drive[0].highest_cylinder == 0);
+        CHECK(run("", "read", "a:", img, "--geometry=720K", NULL) == EXIT_OK);
+        CHECK(file_is(img, d720, BYTES(G720)));
+        CHECK(mock.drive[0].highest_cylinder == 79);
+        free(d720);
+    }
+
     /* 82 tracks: read whole only when told */
     odd = patterned(&g82);
     mock_insert(0, DRIVE_1440K, &g82, odd);

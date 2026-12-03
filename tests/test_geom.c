@@ -166,11 +166,21 @@ static void test_detect(void)
     for (i = 0; i < sizeof found / sizeof found[0]; i++) {
         const struct format *f = &formats[found[i].format];
 
+        /* A blank disk.  In a drive the BIOS cannot describe, how many
+         * cylinders it has is not found, and not looked for. */
         mock_reset();
         v = blank(found[i].type, f);
-        CHECK(geometry_detect(0, 3, &d, &named) == DETECT_OK);
-        CHECK(format_of(&d.geometry) == f);
-        CHECK(d.drive_type == found[i].type && !d.boot_valid && !d.from_boot);
+        if (found[i].type == DRIVE_UNKNOWN) {
+            CHECK(geometry_detect(0, 3, &d, &named) == DETECT_AMBIGUOUS);
+            CHECK(d.geometry.sectors == f->geometry.sectors &&
+                  d.geometry.heads == f->geometry.heads);
+        } else {
+            CHECK(geometry_detect(0, 3, &d, &named) == DETECT_OK);
+            CHECK(format_of(&d.geometry) == f);
+        }
+        CHECK(d.drive_type == found[i].type && !d.boot_valid);
+        if (found[i].type == DRIVE_UNKNOWN || found[i].type == DRIVE_360K)
+            CHECK(mock.drive[0].highest_cylinder == 0);
         free(v);
 
         /* the same with a boot sector that agrees */
@@ -263,14 +273,31 @@ static void test_detect(void)
         free(z);
     }
 
-    /* A drive the BIOS cannot describe: 40 tracks, unless the boot
-     * sector says the 9 sectors and 2 sides found are a 720K disk's. */
+    /* A drive the BIOS cannot describe, with a 720K disk in it (an
+     * 80-track drive behind a driver).  Nothing says how many
+     * cylinders: ambiguous, with no boot sector... */
     v = blank(DRIVE_UNKNOWN, &formats[4]);
-    CHECK(geometry_detect(0, 3, &d, &named) == DETECT_OK);
-    CHECK(format_of(&d.geometry) == &formats[3] && !d.from_boot);
+    CHECK(geometry_detect(0, 3, &d, &named) == DETECT_AMBIGUOUS);
+    /* ... and with one that says 720K, which is not enough to send a
+     * drive that may have 40 tracks to cylinder 79 */
     boot_names(&formats[4]);
+    CHECK(geometry_detect(0, 3, &d, &named) == DETECT_AMBIGUOUS);
+    CHECK(mock.drive[0].highest_cylinder == 0);
+    free(v);
+    /* The same boot sector, misleading, on a 360K disk in a 40-track
+     * drive: no cylinder past the first is asked for. */
+    v = blank(DRIVE_UNKNOWN, &formats[3]);
+    boot_names(&formats[4]);
+    CHECK(geometry_detect(0, 3, &d, &named) == DETECT_AMBIGUOUS);
+    CHECK(mock.drive[0].highest_cylinder == 0);
+    /* 40 cylinders are taken when the boot sector says 40 too */
+    boot_names(&formats[3]);
     CHECK(geometry_detect(0, 3, &d, &named) == DETECT_OK);
-    CHECK(format_of(&d.geometry) == &formats[4] && d.from_boot);
+    CHECK(format_of(&d.geometry) == &formats[3]);
+    CHECK(mock.drive[0].highest_cylinder == 0);
+    /* ... but not when it says another 40-cylinder format */
+    boot_names(&formats[2]);
+    CHECK(geometry_detect(0, 3, &d, &named) == DETECT_AMBIGUOUS);
     free(v);
     mock_reset();
 }

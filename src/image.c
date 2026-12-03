@@ -422,6 +422,14 @@ static int disk_geometry(const struct options *o, struct geometry *g,
         out_error("the disk in ", name, " is not in a standard format, or "
                   "is not formatted", (char *)NULL);
         break;
+    case DETECT_AMBIGUOUS:
+        out_error("the disk in ", name, " may have 40 or 80 cylinders: the "
+                  "BIOS does not say", (char *)NULL);
+        out_str(stderr, "what the drive is, and reading cylinder 79 of a "
+                        "40-track drive to find out is\nnot safe.  With "
+                        "--geometry, FDIMG steps the drive to every "
+                        "cylinder given.\n");
+        break;
     case DETECT_DISAGREE:
         out_error("the disk in ", name, " reads as ",
                   format_name(&det->geometry), ", and its boot sector says ",
@@ -1186,8 +1194,6 @@ int cmd_info(const struct options *o)
     out_geometry(stdout, &g);
     if (o->have_geometry)
         out_str(stdout, ", as --geometry says");
-    else if (det.from_boot)
-        out_str(stdout, ", the cylinders from the boot sector");
     fputc('\n', stdout);
     out_str(stdout, "Size          ");
     out_num(stdout, total);

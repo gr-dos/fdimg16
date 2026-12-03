@@ -261,16 +261,18 @@ int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
                 probe(drive, retries, 79, 0, 1) == ST_OK ? 80 : 40;
             break;
         case DRIVE_UNKNOWN:
-            /* The BIOS knows of 40 tracks only, and stepping a 40-track
-             * drive to cylinder 79 to find out is not safe.  The boot
-             * sector may say 80, for a 720K drive behind a driver. */
+            /* The BIOS does not say how many tracks the drive has, and
+             * stepping a 40-track drive to cylinder 79 to find out is
+             * not safe.  40 is what such a BIOS was made for, and is
+             * taken when the boot sector says 40 as well; anything else
+             * (no boot sector to say, or one that says 80, for a 720K
+             * drive behind a driver, or wrongly) is for --geometry. */
+            if (!(d->boot_valid &&
+                  bpb.track_sectors == d->geometry.sectors &&
+                  bpb.heads == d->geometry.heads &&
+                  bpb.total == 40UL * bpb.heads * bpb.track_sectors))
+                return DETECT_AMBIGUOUS;
             d->geometry.cylinders = 40;
-            if (d->boot_valid && bpb.track_sectors == d->geometry.sectors &&
-                bpb.heads == d->geometry.heads &&
-                bpb.total == 80UL * bpb.heads * bpb.track_sectors) {
-                d->geometry.cylinders = 80;
-                d->from_boot = 1;
-            }
             break;
         default:
             d->geometry.cylinders = 80;

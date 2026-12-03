@@ -32,6 +32,7 @@ struct mock_drive {
      * byte changed. */
     unsigned char write_corrupt[MOCK_SECTORS];
     unsigned long reads, writes;        /* disk_io calls */
+    unsigned highest_cylinder;          /* asked for, since the insert */
 };
 
 struct mock {

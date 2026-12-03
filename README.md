@@ -292,11 +292,19 @@ only compared with what was found:
 In both cases `--geometry` says what the disk is, and nothing is then
 probed or assumed. `INFO` shows what would be used.
 
-One exception: on a PC or XT, whose BIOS has no way to describe its
-drives, FDIMG takes a 9-sector, two-sided disk to have 40 cylinders,
-since stepping a 40-track drive to cylinder 79 to find out is not safe.
-If the boot sector says such a disk is 720K (an 80-track drive behind
-`DRIVER.SYS`), the 80 cylinders are taken from it, and `INFO` says so.
+FDIMG reads no cylinder past the first unless the BIOS has said the
+drive has it. On a PC or XT, whose BIOS has no way to describe its
+drives, that leaves the number of cylinders unknown: stepping a
+40-track drive to cylinder 79 to find out can drive its head into the
+stop. There a disk is taken to have 40 cylinders only when its boot
+sector says so as well. With no boot sector to say (a DOS 1 disk, a
+foreign one), or one that says 80 (a 720K drive behind `DRIVER.SYS`, or
+a boot sector that is wrong), FDIMG stops and asks for `--geometry`
+rather than believe it.
+
+`--geometry` is taken at its word: FDIMG steps the drive to every
+cylinder and reads or writes every sector it names. Giving 80
+cylinders asserts that the drive has them.
 
 ## Limits
 

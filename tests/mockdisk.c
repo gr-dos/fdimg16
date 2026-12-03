@@ -97,6 +97,8 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
         d->reads++;
     else
         d->writes++;
+    if (cylinder > d->highest_cylinder)
+        d->highest_cylinder = cylinder;
     if (!d->present)
         return ST_TIMEOUT;
     if (d->changed) {

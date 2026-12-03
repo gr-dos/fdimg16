@@ -40,8 +40,6 @@ const char *status_text(unsigned char status);
 struct detected {
     struct geometry geometry;
     int drive_type;
-    int from_boot;      /* the cylinders are the boot sector's (the
-                           drive's type is unknown) */
     int boot_valid;     /* boot sector has a usable parameter block */
     unsigned char status;       /* INT 13h status, when a read failed */
 };
@@ -52,6 +50,8 @@ struct detected {
 #define DETECT_UNREADABLE 2     /* the first sector could not be read */
 #define DETECT_UNKNOWN   3      /* readable, but in no standard format */
 #define DETECT_DISAGREE  4      /* the boot sector names another format */
+#define DETECT_AMBIGUOUS 5      /* 40 or 80 cylinders: the BIOS does not
+                                   say, and it is not safe to find out */
 
 /* Finds the format of the disk in `drive` by reading it: the last
  * sector of the first track for each number of sectors the drive takes,
@@ -60,7 +60,16 @@ struct detected {
  * name another standard format, the disk is refused (DETECT_DISAGREE),
  * since either a bad sector fooled the probe or the boot sector is
  * wrong, and --geometry must say which.  On DETECT_DISAGREE d->geometry
- * is the probed one and *named the boot sector's. */
+ * is the probed one and *named the boot sector's.
+ *
+ * No cylinder past the first is read unless the BIOS has said the drive
+ * has it.  A PC's or XT's BIOS says nothing of its drives, and stepping
+ * a 40-track drive to cylinder 79 can drive its head into the stop; so
+ * there a disk of 9 or 8 sectors a track is taken as 40 cylinders only
+ * when its boot sector says so too, and is otherwise DETECT_AMBIGUOUS,
+ * with d->geometry the sectors and heads found and no cylinders.  A
+ * boot sector that says 80 is not believed: it would send the drive
+ * to cylinders it may not have. */
 int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
                     struct geometry *named);
 
