@@ -18,10 +18,12 @@ jobs:
           path: build/tools
           key: libc16-tools-ubuntu-24.04-${{ hashFiles('scripts/fetch-libc16') }}
 
-      - name: Install DOSBox-X, QEMU and the FAT tools
+      # NASM assembles tests/fault.asm, the GR-DOS tests' INT 13h
+      # fault helper.
+      - name: Install DOSBox-X, QEMU, NASM and the FAT tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y dosbox-x qemu-system-x86 mtools dosfstools
+          sudo apt-get install -y dosbox-x qemu-system-x86 mtools dosfstools nasm
 
       # The host unit tests with AddressSanitizer and
       # UndefinedBehaviorSanitizer, before anything is built for DOS.

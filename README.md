@@ -428,18 +428,35 @@ There are three layers, because no single one can show everything:
   `make dostest DOSBOX=$PWD/tests/dosbox-8086` runs it on an emulated
   8086, where a later CPU's instruction is an illegal opcode.
 - **GR-DOS in QEMU** (`make test-grdos`; needs `qemu-system-i386`,
-  `mtools`, `dosfstools` and `curl`). MS-DOS 4.00's kernel and a PC
+  `mtools`, `dosfstools`, `nasm` and `curl`). MS-DOS 4.00's kernel and a PC
   BIOS driving an emulated floppy controller, for the 360K, 720K, 1.2M,
   1.44M and 2.88M formats: a 720K disk in a 1.44M drive and a 360K disk
   in a 1.2M drive are found by reads that really fail, a 1.44M image is
   refused for a 720K disk, a write-protected disk refuses writes, and
-  an empty drive fails without hanging `--recover`.
+  an empty drive fails without hanging `--recover`. An image on a
+  `SUBST`, `JOIN` or `ASSIGN` name for the floppy is refused.
+- **BIOS failures on GR-DOS** (part of `make test-grdos`). Neither
+  emulator can produce a bad sector: DOSBox-X's BIOS never fails a
+  read, and QEMU's controller ignores read errors. So
+  `tests/fault.asm` is `FAULT.COM`, a test-only program that takes
+  INT 13h, runs the real `FDIMG.EXE`, and makes the calls it is told to
+  fail: a CRC error or a missing sector at a given cylinder, head and
+  sector, once or every time; a disk change, from a read or write or
+  from a change line; a drive that stops answering; a write that
+  writes part of a track and then fails; and Ctrl-C, typed into the
+  BIOS keyboard buffer at a given call. The tests check the exit
+  status, the messages (`FAULT` sends standard error to the output
+  file), the image byte for byte with the one sector filled, the
+  number of retries and resets FDIMG really made, the registers of the
+  call that failed, that an existing image survives Ctrl-C, and that
+  after a partial write or Ctrl-C the disk holds exactly as much of
+  the image as FDIMG said. `FAULT` reports how many calls it failed,
+  so a fault that never fired fails the test, and that it gave the
+  vector back. `FDIMG.EXE` has no test code in it: it is the released
+  program that is run.
 
-Neither emulator can produce a bad sector (DOSBox-X's BIOS never fails
-a read, and QEMU's controller ignores read errors), so unreadable
-sectors, retries and `--recover` are tested only in the host unit
-tests. Emulators also have no marginal disks, worn drives or PC/XT
-BIOS: FDIMG has not yet been run on physical machines.
+Emulators have no marginal disks, worn drives or PC/XT BIOS: FDIMG has
+not yet been run on physical machines.
 
 ## Releases
 

@@ -42,7 +42,7 @@ jobs:
         if: steps.version.outputs.new == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y dosbox-x qemu-system-x86 mtools dosfstools
+          sudo apt-get install -y dosbox-x qemu-system-x86 mtools dosfstools nasm
 
       - name: Build and test
         if: steps.version.outputs.new == 'true'

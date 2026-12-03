@@ -19,7 +19,7 @@
 # The GR-DOS release is downloaded once into build/grdos and checked
 # against the SHA-256 below.
 #
-# Usage: tests/grdos.sh [path/to/fdimg.exe]
+# Usage: tests/grdos.sh [path/to/fdimg.exe [path/to/fault.com]]
 # Environment: QEMU (default qemu-system-i386), KEEP=1 to keep the work
 #              directory.
 
@@ -32,12 +32,14 @@ GRDOS_URL=https://github.com/gr-dos/gr-dos/releases/download/v$GRDOS_VERSION/$GR
 
 top=$(cd "$(dirname "$0")/.." && pwd)
 exe=${1:-$top/fdimg.exe}
+fault=${2:-$top/build/fault.com}
 QEMU=${QEMU:-qemu-system-i386}
 
 for t in "$QEMU" curl mformat mcopy mdir mdel mkfs.fat; do
     command -v "$t" >/dev/null || { echo "$t not found" >&2; exit 2; }
 done
 [ -f "$exe" ] || { echo "$exe not found" >&2; exit 2; }
+[ -f "$fault" ] || { echo "$fault not found (make build/fault.com)" >&2; exit 2; }
 
 cache=$top/build/grdos
 mkdir -p "$cache"
@@ -202,6 +204,7 @@ boot() {
     # mov al,0; out 0f4h,al: QEMU exits with status 1; int 20h if not
     printf '\260\000\346\364\315\040' > "$d/off.com"
     mcopy -o -i "$d/boot.img" "$exe" ::FDIMG.EXE
+    mcopy -o -i "$d/boot.img" "$fault" ::FAULT.COM
     mcopy -o -i "$d/boot.img" "$d/rc.bat" "$d/steps.bat" "$d/autoexec.bat" \
         "$d/off.com" ::
     timeout 300 "$QEMU" -display none -no-reboot -m 4 \
@@ -364,10 +367,10 @@ check "$s: the disk was not written" cmp -s $s/b.img src.img
 
 # Other names for the floppy: SUBST, JOIN and ASSIGN.  The image is
 # refused wherever DOS says the path is really on the disk in B:, and
-# nothing is created on, or written to, that disk.  (What FDIMG says is
-# on standard error, which COMMAND.COM cannot redirect: the exit status
-# and the untouched disk are what is checked here.)  With C: assigned to
-# B: nothing may be redirected to C:, so that step's results go to A:.
+# nothing is created on, or written to, that disk.  FAULT.COM (see
+# below) is here only to put what FDIMG says on standard error in the
+# output file, which COMMAND.COM cannot.  With C: assigned to B: nothing
+# may be redirected to C:, so that step's results go to A:.
 s=galias
 mkdir $s
 mkdisk src.img 1440
@@ -377,15 +380,15 @@ cp hd0.img $s/hd.img
 cat > $s/steps.txt <<'EOS'
 subst e: b:\
 dir e:\old.img >c:\o1.txt
-fdimg read b: e:\new.img >c:\o2.txt
+a:\fault e 1 0 0 0 0 0 0 0 a:\fdimg.exe read b: e:\new.img >c:\o2.txt
 call rc 2
 fdimg read b: e:new.img --overwrite >c:\o3.txt
 call rc 3
 fdimg read b: e:\old.img --overwrite >c:\o4.txt
 call rc 4
-fdimg verify b: e:\old.img >c:\o5.txt
+a:\fault e 1 0 0 0 0 0 0 0 a:\fdimg.exe verify b: e:\old.img >c:\o5.txt
 call rc 5
-fdimg write e:\old.img b: --yes >c:\o6.txt
+a:\fault e 1 0 0 0 0 0 0 0 a:\fdimg.exe write e:\old.img b: --yes >c:\o6.txt
 call rc 6
 e:
 fdimg read b: rel.img >c:\o7.txt
@@ -398,7 +401,7 @@ call rc 8
 subst e: /d
 join b: c:\flop
 dir c:\flop\old.img >c:\o9.txt
-fdimg read b: c:\flop\new.img >c:\o10.txt
+a:\fault e 1 0 0 0 0 0 0 0 a:\fdimg.exe read b: c:\flop\new.img >c:\o10.txt
 call rc 10
 fdimg verify b: c:\flop\old.img >c:\o11.txt
 call rc 11
@@ -425,21 +428,218 @@ EOS
 boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
 check "$s: SUBST E: is B:" grep -qi 'OLD *IMG' $s/O1.TXT
 rc 2 1
+says 2 "the image file cannot be on the disk in the drive being imaged"
 rc 3 1
 rc 4 1
 rc 5 1
+says 5 "the image file cannot be on the disk in the drive being imaged"
 rc 6 1
+says 6 "the image file cannot be on the disk in the drive being imaged"
 rc 7 1
 rc 8 0
 check "$s step 8: through SUBST to C: is allowed" cmp -s $s/VIAC.IMG src.img
 check "$s: JOIN puts B: in C:\\FLOP" grep -qi 'OLD *IMG' $s/O9.TXT
 rc 10 1
+says 10 "the image file cannot be on the disk in the drive being imaged"
 rc 11 1
 check "$s: ASSIGN C=B" grep -qi 'OLD *IMG' $s/O12.TXT
 rc 13 1
 rc 14 0
 check "$s step 14: read without another name" cmp -s $s/PLAIN.IMG src.img
 check "$s: nothing was made on, or written to, the disk" cmp -s $s/b.img src.img
+
+# ------------------------------------------------------------------
+# What no emulator's disk does: BIOS errors.  FAULT.COM (tests/fault.asm)
+# takes INT 13h around the real FDIMG.EXE and fails the calls it is
+# told to, so that this is FDIMG's own INT 13h code meeting CRC errors,
+# missing sectors, retries, a changed disk, a drive that stops, a write
+# that fails part way, and Ctrl-C.  FAULT also sends FDIMG's standard
+# error to the output file, says how many calls it failed (a fault
+# that never fired proves nothing), and that it gave the vector back.
+#
+# The bad sector is cylinder 5, head 1, sector 7 of a 1.44M disk:
+bad=$(((5 * 2 + 1) * 18 + 6))
+
+# with_sector IMAGE LBA OCTAL: IMAGE with that sector filled with the
+# byte, on stdout
+with_sector() {
+    head -c $(($2 * 512)) "$1"
+    head -c 512 /dev/zero | tr '\0' "\\$3"
+    tail -c +$((($2 + 1) * 512 + 1)) "$1"
+}
+
+# field STEP WORD: the number after WORD in FAULT's report
+field() {
+    tr -d '\r' < "$s/O$1.TXT" | sed -n "s/^fault: .*$2 \([0-9]*\).*/\1/p"
+}
+
+s=gfault
+mkdir $s
+mkdisk src.img 1440
+cp src.img $s/b.img
+mkdisk new.img 1440
+cp hd0.img $s/hd.img
+mcopy -i "$s/hd.img@@$HD_OFFSET" src.img ::SRC.IMG || exit 2
+mcopy -i "$s/hd.img@@$HD_OFFSET" new.img ::NEW.IMG || exit 2
+mcopy -i "$s/hd.img@@$HD_OFFSET" two.dat ::KEEP.IMG || exit 2
+cat > $s/steps.txt <<'EOS'
+a:\fault e 1 2 5 1 7 0 65535 16 a:\fdimg.exe read b: c:\t1.img >c:\o1.txt
+call rc 1
+a:\fault e 1 2 5 1 7 0 65535 16 a:\fdimg.exe read b: c:\t2.img --recover --fill=e5 >c:\o2.txt
+call rc 2
+a:\fault e 1 2 5 1 7 0 65535 4 a:\fdimg.exe read b: c:\t3.img --recover --retries=0 >c:\o3.txt
+call rc 3
+a:\fault e 1 2 5 1 7 0 1 16 a:\fdimg.exe read b: c:\t4.img >c:\o4.txt
+call rc 4
+a:\fault e 1 2 0 0 0 20 1 6 a:\fdimg.exe read b: c:\t5.img >c:\o5.txt
+call rc 5
+a:\fault e 1 2 0 0 0 20 65535 128 a:\fdimg.exe read b: c:\t6.img --recover >c:\o6.txt
+call rc 6
+a:\fault c 1 22 0 0 0 5 1 6 a:\fdimg.exe read b: c:\t7.img >c:\o7.txt
+call rc 7
+a:\fault e 1 2 5 1 7 0 65535 16 a:\fdimg.exe verify b: c:\src.img >c:\o8.txt
+call rc 8
+a:\fault k 1 2 0 0 0 30 1 0 a:\fdimg.exe read b: c:\keep.img --overwrite >c:\o9.txt
+call rc 9
+a:\fault e 1 3 0 0 0 0 65535 3 a:\fdimg.exe write c:\new.img b: --yes >c:\o10.txt
+call rc 10
+a:\fault e 1 2 5 1 7 0 65535 16 a:\fdimg.exe read b: c:\t11.img --allocated >c:\o11.txt
+call rc 11
+dir c:\ >c:\o12.txt
+fdimg verify b: c:\src.img >c:\o13.txt
+call rc 13
+a:\fault p 1 3 0 0 6 0 65535 16 a:\fdimg.exe write c:\new.img b: --yes >c:\o14.txt
+call rc 14
+EOS
+boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
+for n in 1 2 3 4 5 6 7 8 9 10 11 14; do
+    says $n "vector restored"
+done
+# 1: a sector with a CRC error.  The track is read twice and the sector
+# four times (--retries=3), each followed by a reset, and with no
+# --recover there is no image.  The first failed call was for 18
+# sectors from sector 1 of cylinder 5, head 1, drive 1.
+rc 1 1
+says 1 "sector 204 (cylinder 5, head 1, sector 7): data error (CRC)"
+says 1 "so there is no image"
+says 1 "first AX=0212 CX=0501 DX=0101"
+check "$s step 1: six failed reads" [ "$(field 1 fired)" = 6 ]
+check "$s step 1: a reset after each" [ "$(field 1 resets)" = 7 ]
+check "$s step 1: no image" [ ! -e $s/T1.IMG ]
+# 2: with --recover the sector is filled and the rest is the disk's
+rc 2 3
+says 2 "Sectors read:        2879"
+says 2 "Sectors unreadable:     1"
+with_sector src.img $bad 345 > want.img
+check "$s step 2: the image is the disk with one sector filled" \
+    cmp -s $s/T2.IMG want.img
+# 3: a sector that is not found, with no retries: once in the track,
+# once alone
+rc 3 3
+says 3 "sector not found (BIOS status 04h)"
+check "$s step 3: two failed reads" [ "$(field 3 fired)" = 2 ]
+with_sector src.img $bad 000 > want.img
+check "$s step 3: the image is the disk with one sector zeroed" \
+    cmp -s $s/T3.IMG want.img
+# 4: an error that does not come again: the retry reads the track
+rc 4 0
+check "$s step 4: one failed read" [ "$(field 4 fired)" = 1 ]
+says 4 "Sectors unreadable:     0"
+check "$s step 4: the image is the disk" cmp -s $s/T4.IMG src.img
+# 5: the disk is changed at the 21st read: that is the last read, the
+# change is not a sector to fill, and there is no image
+rc 5 1
+says 5 "was changed while FDIMG was using it"
+check "$s step 5: no read after the change" [ "$(field 5 reads)" = 21 ]
+check "$s step 5: no image" [ ! -e $s/T5.IMG ]
+# 6: the drive stops answering, with --recover: not 2,500 sectors to fill
+rc 6 1
+says 6 "is not ready"
+check "$s step 6: no read after it" [ "$(field 6 reads)" = 21 ]
+check "$s step 6: no image" [ ! -e $s/T6.IMG ]
+# 7: a drive with a change line, which says "changed" when asked the
+# sixth time: no read is made after that
+rc 7 1
+says 7 "was changed while FDIMG was using it"
+check "$s step 7: the change line was asked" [ "$(field 7 fired)" = 1 ]
+check "$s step 7: read only before the change" [ "$(field 7 reads)" -lt 21 ]
+check "$s step 7: no image" [ ! -e $s/T7.IMG ]
+# 8: VERIFY of a disk with a sector it cannot read is not a match
+rc 8 1
+says 8 "Sectors unreadable:     1"
+says 8 "it was not all compared"
+# 9: Ctrl-C during READ --overwrite: the image that was there stays,
+# and no temporary file does
+rc 9 1
+says 9 "interrupted"
+says 9 "The existing image is unchanged."
+check "$s step 9: the existing image is as it was" cmp -s $s/KEEP.IMG two.dat
+check "$s step 9: no temporary file left" sh -c "! grep -q '~FDI' $s/O12.TXT"
+# 10: write-protected at the first write, which is not tried again
+rc 10 1
+says 10 "is write-protected"
+says 10 "Nothing was written."
+check "$s step 10: one write, not retried" [ "$(field 10 writes)" = 1 ]
+# 11: the bad sector is in a free cluster: --allocated never reads it
+rc 11 0
+check "$s step 11: the bad sector was not read" [ "$(field 11 fired)" = 0 ]
+says 11 "Sectors unreadable:     0"
+# 13: FDIMG alone again: INT 13h is the BIOS's, and nothing above wrote
+rc 13 0
+# 14: the first write fails at its sixth sector, after five are
+# written, four times over.  FDIMG must not say nothing was written.
+rc 14 1
+says 14 "first AX=0312 CX=0001 DX=0001"
+says 14 "0 of 2880 sectors are known to be written"
+says 14 "may have changed more"
+check "$s step 14: does not say nothing was written" \
+    sh -c "! grep -q 'Nothing was written' $s/O14.TXT"
+check "$s step 14: four writes tried" [ "$(field 14 fired)" = 4 ]
+{ head -c $((5 * 512)) new.img; tail -c +$((5 * 512 + 1)) src.img; } > want.img
+check "$s step 14: five sectors of the disk were written" \
+    cmp -s $s/b.img want.img
+
+# Writes that stop part way: a change line that says "changed", a write
+# that reports the change, and Ctrl-C.  What the disk holds afterwards
+# is what FDIMG said: that many sectors of the image, then the old disk.
+s=gfaultw
+mkdir $s
+cp src.img $s/b.img
+cp hd0.img $s/hd.img
+mcopy -i "$s/hd.img@@$HD_OFFSET" new.img ::NEW.IMG || exit 2
+cat > $s/steps.txt <<'EOS'
+a:\fault c 1 22 0 0 0 3 1 6 a:\fdimg.exe write c:\new.img b: --yes >c:\o1.txt
+call rc 1
+a:\fault e 1 3 0 0 0 5 1 6 a:\fdimg.exe write c:\new.img b: --yes >c:\o2.txt
+call rc 2
+a:\fault k 1 3 0 0 0 10 1 0 a:\fdimg.exe write c:\new.img b: --yes >c:\o3.txt
+call rc 3
+EOS
+boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
+# known STEP: the sectors FDIMG said are known to be written
+known() {
+    tr -d '\r' < "$s/O$1.TXT" |
+        sed -n 's/.*part of the image: \([0-9]*\) of 2880.*/\1/p'
+}
+rc 1 1
+says 1 "was changed while FDIMG was using it"
+says 1 "vector restored"
+check "$s step 1: the change line was asked" [ "$(field 1 fired)" = 1 ]
+check "$s step 1: no write after the change" \
+    [ "$(known 1)" = $(($(field 1 writes) * 18)) ]
+rc 2 1
+says 2 "was changed while FDIMG was using it"
+check "$s step 2: the sixth write was the last" [ "$(field 2 writes)" = 6 ]
+check "$s step 2: five tracks are known written" [ "$(known 2)" = 90 ]
+rc 3 1
+says 3 "interrupted"
+says 3 "vector restored"
+n=$(known 3)
+check "$s step 3: stopped part way" [ "${n:-0}" -ge 198 ]
+check "$s step 3: and not at the end" [ "${n:-0}" -lt 2880 ]
+{ head -c $((${n:-0} * 512)) new.img; tail -c +$((${n:-0} * 512 + 1)) src.img; } > want.img
+check "$s step 3: the disk is that much of the image, then as it was" \
+    cmp -s $s/b.img want.img
 
 s=gprot
 mkdir $s

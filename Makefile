@@ -106,8 +106,15 @@ dostest: fdimg.exe
 test: unit dostest
 
 # Not part of make test: it downloads a GR-DOS release and needs QEMU.
-test-grdos: fdimg.exe
-	sh tests/grdos.sh $(CURDIR)/fdimg.exe
+test-grdos: fdimg.exe build/fault.com
+	sh tests/grdos.sh $(CURDIR)/fdimg.exe $(CURDIR)/build/fault.com
+
+# FAULT.COM, the tests' way of making INT 13h fail under the real
+# fdimg.exe (tests/fault.asm).  It is never part of a release.
+NASM ?= nasm
+build/fault.com: tests/fault.asm
+	@mkdir -p build
+	$(NASM) -f bin -o $@ $<
 
 # Keeps the fetched libc16, Open Watcom and GR-DOS (build/libc16,
 # build/tools, build/grdos).
