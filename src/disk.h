@@ -54,6 +54,13 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
                       unsigned char head, unsigned char sector,
                       unsigned char count, unsigned char *buf);
 
+/* Whether the disk in the drive has been changed since the last read or
+ * write: 1 if the drive's change line says so, 0 if it says not, and -1
+ * if the drive has no change line or the BIOS no way to ask (a PC, an
+ * XT, a 360K drive), when only a read or write will tell (ST_CHANGED),
+ * if anything does. */
+int disk_changed(unsigned char drive);
+
 /* CHUNK_BYTES that INT 13h can transfer to: they do not cross a 64 KB
  * physical boundary, which the floppy's DMA cannot. */
 unsigned char *disk_buffer(void);

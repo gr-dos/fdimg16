@@ -811,6 +811,133 @@ static void test_verify(void)
     free(image);
 }
 
+/* The disk is taken out and another put in after `after` BIOS calls of
+ * "fdimg ARGS" on a 360K disk; with or without a change line.  Returns
+ * the exit status.  The command must end there: the image, if any, is
+ * of one disk, and the new disk is never written. */
+static unsigned long calls_made;
+
+static int changed_run(const unsigned char *disk, const unsigned char *other,
+                       unsigned long after, int change_line,
+                       char *a1, char *a2, char *a3, char *a4, char *a5)
+{
+    const struct geometry *g = &layout_360.geometry;
+    struct mock_drive *a = &mock.drive[0];
+    int status;
+
+    mock_insert(0, DRIVE_1200K, g, disk);
+    a->change_line = change_line;
+    a->change_after = after;
+    a->swap = other;
+    status = run("", a1, a2, a3, a4, a5, NULL);
+    calls_made = a->reads + a->writes;
+    if (a->swapped) {
+        /* nothing was written to the new disk, and nothing read from it
+         * was taken for the old one's */
+        CHECK(a->swap_writes == 0);
+        CHECK(memcmp(a->data, other, BYTES(g)) == 0);
+        CHECK(fdimg_stats.unreadable == 0);
+    }
+    return status;
+}
+
+static void test_media_change(void)
+{
+    static const unsigned used[] = { 2, 3, 40, 41, 200 };
+    static const unsigned others[] = { 2, 100, 101 };
+    const struct geometry *g = &layout_360.geometry;
+    unsigned char *disk = mkfat(&layout_360, used, 5);
+    unsigned char *other = mkfat(&layout_360, others, 3);
+    unsigned char *blank = zeros(g);
+    char image2[80];
+    unsigned long total, k;
+    int line, mode;
+
+    path(image2, "new.img");
+    other[5000] ^= 0x55;        /* the two differ outside the FAT too */
+    mock_reset();
+
+    for (line = 0; line < 2; line++) {
+        /* READ, raw and allocated, with and without --recover: a change
+         * at any call after the first leaves no image, and is never
+         * made into filled sectors */
+        for (mode = 0; mode < 4; mode++) {
+            char *m = mode & 1 ? "--allocated" : "--raw";
+            char *r = mode & 2 ? "--recover" : "--quiet";
+
+            remove(img);
+            CHECK(changed_run(disk, other, 0, line, "read", "a:", img, m, r)
+                  == EXIT_OK);
+            total = calls_made;
+            CHECK(total > 10);
+            for (k = 1; k < total; k++) {
+                remove(img);
+                CHECK(changed_run(disk, other, k, line, "read", "a:", img,
+                                  m, r) == EXIT_ERROR);
+                CHECK(has(err, "was changed while FDIMG was using it"));
+                CHECK(!exists(img));
+                CHECK(calls_made <= k + 1);
+            }
+        }
+        /* a disk put in before the first call is the disk */
+        remove(img);
+        mock_insert(0, DRIVE_1200K, g, disk);
+        mock.drive[0].change_line = line;
+        mock.drive[0].changed = 1;
+        CHECK(run("", "read", "a:", img, NULL) == EXIT_OK);
+        CHECK(file_is(img, disk, BYTES(g)));
+
+        /* VERIFY, raw and allocated */
+        for (mode = 0; mode < 2; mode++) {
+            char *m = mode ? "--allocated" : "--raw";
+
+            spit(img, disk, BYTES(g));
+            CHECK(changed_run(disk, other, 0, line, "verify", "a:", img, m,
+                              "-q") == EXIT_OK);
+            total = calls_made;
+            for (k = 1; k < total; k++) {
+                CHECK(changed_run(disk, other, k, line, "verify", "a:", img,
+                                  m, "-q") == EXIT_ERROR);
+                CHECK(has(err, "was changed while FDIMG was using it"));
+                CHECK(fdimg_stats.mismatched == 0);
+                CHECK(calls_made <= k + 1);
+            }
+        }
+
+        /* WRITE, plain, with --verify, and with --geometry: whenever the
+         * change comes, not one sector goes to the new disk (which
+         * changed_run checks) */
+        spit(image2, disk, BYTES(g));
+        for (mode = 0; mode < 3; mode++) {
+            char *m = mode == 1 ? "--verify" : mode == 2 ? "--geometry=360K" :
+                      "--quiet";
+
+            CHECK(changed_run(blank, other, 0, line, "write", image2, "a:",
+                              "-y", m) == EXIT_OK);
+            CHECK(memcmp(mock.drive[0].data, disk, BYTES(g)) == 0);
+            total = calls_made;
+            for (k = 1; k < total; k++) {
+                CHECK(changed_run(blank, other, k, line, "write", image2,
+                                  "a:", "-y", m) == EXIT_ERROR);
+                CHECK(has(err, "was changed while FDIMG was using it"));
+                CHECK(calls_made <= k + 1);
+            }
+        }
+        /* changed while the question waits for its answer: the change
+         * comes with the call after the last of the preflight's */
+        CHECK(changed_run(blank, other, 0, line, "write", image2, "a:", "-y",
+                          "-q") == EXIT_OK);
+        k = mock.drive[0].reads;
+        CHECK(changed_run(blank, other, k, line, "write", image2, "a:", "-q",
+                          "-q") == EXIT_ERROR);
+        CHECK(has(out, "Continue (Y/N)?"));
+    }
+    remove(image2);
+    free(disk);
+    free(other);
+    free(blank);
+}
+
 /* Disks whose format the probe gets wrong, or cannot find. */
 static void test_geometry(void)
 {
@@ -1011,6 +1138,7 @@ int main(void)
     test_write_failures();
     test_verify();
     test_geometry();
+    test_media_change();
     test_info();
     test_usage();
 

@@ -50,8 +50,17 @@ struct detected {
 #define DETECT_UNREADABLE 2     /* the first sector could not be read */
 #define DETECT_UNKNOWN   3      /* readable, but in no standard format */
 #define DETECT_DISAGREE  4      /* the boot sector names another format */
+#define DETECT_CHANGED   6      /* the disk was changed while it was read */
 #define DETECT_AMBIGUOUS 5      /* 40 or 80 cylinders: the BIOS does not
                                    say, and it is not safe to find out */
+
+/* Readies a drive for the disk now in it: resets it and reads the first
+ * sector, taking a reported disk change as what a disk just put in
+ * gives.  This is the only place a change is passed over: after it, the
+ * disk is the one the command is about, and a change ends the command.
+ * Returns the status of the read (the sector is in the transfer
+ * buffer if it is ST_OK). */
+unsigned char geometry_settle(unsigned char drive, unsigned retries);
 
 /* Finds the format of the disk in `drive` by reading it: the last
  * sector of the first track for each number of sectors the drive takes,
@@ -61,6 +70,9 @@ struct detected {
  * since either a bad sector fooled the probe or the boot sector is
  * wrong, and --geometry must say which.  On DETECT_DISAGREE d->geometry
  * is the probed one and *named the boot sector's.
+ *
+ * It begins with geometry_settle; a disk changed after that is
+ * DETECT_CHANGED, and what was found is of no use.
  *
  * No cylinder past the first is read unless the BIOS has said the drive
  * has it.  A PC's or XT's BIOS says nothing of its drives, and stepping

@@ -15,6 +15,15 @@ struct mock_drive {
     int type;                   /* DRIVE_* */
     int present;                /* a disk is in the drive */
     int changed;                /* the next call reports a disk change */
+    int change_line;            /* the drive can say so when asked */
+    /* After this many disk_io calls (0 for never) the disk is taken
+     * out and another put in: `changed` is set, and if `swap` is given
+     * the disk's sectors become a copy of it.  From then on `swapped`
+     * is set, and `swap_writes` counts writes to the new disk. */
+    unsigned long change_after;
+    const unsigned char *swap;
+    int swapped;
+    unsigned long swap_writes;
     int write_protect;
     /* As an emulator's BIOS may be: function 08h gives the disk's own
      * geometry, not the drive's, and a read is of whatever sector the

@@ -81,6 +81,25 @@ void disk_reset(unsigned char drive)
     int86(0x13, &r, &r);
 }
 
+int disk_changed(unsigned char drive)
+{
+    union REGS r;
+
+    /* Function 15h: 2 is a floppy drive with a change line.  A drive
+     * without one answers function 16h "changed" every time. */
+    r.x.ax = 0x1500;
+    r.x.dx = drive;
+    int86(0x13, &r, &r);
+    if (r.x.cflag || r.h.ah != 2)
+        return -1;
+    r.x.ax = 0x1600;
+    r.x.dx = drive;
+    int86(0x13, &r, &r);
+    if (r.h.ah == ST_CHANGED)
+        return 1;
+    return r.h.ah == 0 ? 0 : -1;
+}
+
 unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
                       unsigned char head, unsigned char sector,
                       unsigned char count, unsigned char *buf)

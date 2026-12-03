@@ -173,8 +173,12 @@ const char *status_text(unsigned char status)
     return "disk error";
 }
 
+/* A probe found the disk changed. */
+static int changed;
+
 /* Reads one sector into the transfer buffer, trying again after a
- * reset: the motor may be starting, or the disk just changed. */
+ * reset: the motor may be starting.  A disk change is not tried again:
+ * what was learned so far was of another disk. */
 static unsigned char probe(unsigned char drive, unsigned retries,
                            unsigned cylinder, unsigned char head,
                            unsigned char sector)
@@ -182,20 +186,61 @@ static unsigned char probe(unsigned char drive, unsigned retries,
     unsigned char status = ST_OK;
     unsigned attempt;
 
-    for (attempt = 0; attempt <= retries; attempt++) {
+    for (attempt = 0; attempt <= retries && !changed; attempt++) {
         status = disk_io(DISK_READ, drive, cylinder, head, sector, 1,
                          disk_buffer());
         if (status == ST_OK)
             return ST_OK;
         disk_reset(drive);
+        if (status == ST_CHANGED)
+            changed = 1;
         if (status == ST_TIMEOUT)
             break;
     }
+    return changed ? ST_CHANGED : status;
+}
+
+unsigned char geometry_settle(unsigned char drive, unsigned retries)
+{
+    unsigned char status = ST_OK;
+    unsigned attempt;
+    unsigned changes = 0;
+
+    /* At least three tries, whatever --retries says: the motor may
+     * still be starting.  A change is not one of them; a BIOS reports
+     * it once, and three times is a drive that reports nothing else. */
+    if (retries < 2)
+        retries = 2;
+    disk_reset(drive);
+    for (attempt = 0; attempt <= retries; ) {
+        status = disk_io(DISK_READ, drive, 0, 0, 1, 1, disk_buffer());
+        if (status == ST_OK)
+            break;
+        disk_reset(drive);
+        if (status == ST_TIMEOUT)
+            break;
+        if (status == ST_CHANGED && changes++ < 3)
+            continue;
+        attempt++;
+    }
+    changed = 0;
     return status;
 }
 
+static int detect(unsigned char drive, unsigned retries, struct detected *d,
+                  struct geometry *named);
+
 int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
                     struct geometry *named)
+{
+    int result = detect(drive, retries, d, named);
+
+    /* Whatever the probes made of it, they were not all of one disk. */
+    return changed ? DETECT_CHANGED : result;
+}
+
+static int detect(unsigned char drive, unsigned retries, struct detected *d,
+                  struct geometry *named)
 {
     static const unsigned char track_sectors[] = { 36, 18, 15, 9, 8 };
     struct geometry max;
@@ -220,11 +265,7 @@ int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
     if (max.sectors != 0 &&
         (max.sectors < most || d->drive_type == DRIVE_UNKNOWN))
         most = max.sectors;
-    disk_reset(drive);
-    /* At least three tries here, whatever --retries says: the first
-     * read after a disk is put in reports the change, and the next may
-     * still find the motor starting. */
-    d->status = probe(drive, retries < 2 ? 2 : retries, 0, 0, 1);
+    d->status = geometry_settle(drive, retries);
     if (d->status == ST_TIMEOUT || d->status == ST_CONTROLLER ||
         d->status == ST_SEEK)
         return DETECT_NO_DISK;  /* the drive's failure, not a sector's */

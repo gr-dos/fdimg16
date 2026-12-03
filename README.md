@@ -202,6 +202,21 @@ failure, seek failure: what an empty drive or an open door gives,
 depending on the BIOS) ends any command with status 1, `--recover` or
 not. It is not treated as 2,880 unreadable sectors.
 
+### A disk changed part way
+
+Every command first settles which disk it is about: it resets the drive
+and reads the first sector, and a disk change reported there is only
+the disk that was just put in. After that, a change ends the command
+with status 1, in every mode. FDIMG asks the drive's change line before
+each track where the BIOS has one (INT 13h functions 15h and 16h), and
+treats BIOS status 06h from a read or write the same way; neither is
+retried, since the retry would go to the other disk. So an image is
+never made from two disks, an allocation plan is never used on a disk
+it was not made from, a changed disk is never reported as unreadable
+sectors and filled, and `WRITE` writes nothing to a disk put in after
+its question was asked. A PC, an XT and most 360K drives have no change
+line: there FDIMG cannot know, so leave the disk in until it is done.
+
 ### Progress
 
 On the console, a line shows the sectors done, the total and the

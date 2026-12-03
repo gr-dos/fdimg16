@@ -229,17 +229,17 @@ static void unreadable(const struct geometry *g, unsigned lba,
 /* ------------------------------------------------------------------ */
 /* sectors */
 
-/* One BIOS call, tried up to `tries` times with a reset in between.  A
- * disk change is what the first call after a disk is put in reports,
- * and does not count as a try.  Not ready and write-protected are not
- * tried again. */
+/* One BIOS call, tried up to `tries` times with a reset in between.
+ * Not ready and write-protected are not tried again.  Nor is a disk
+ * change: by the time a command reads or writes, disk_geometry has
+ * settled which disk it is about, so a change means another disk, and
+ * trying again would read or write that one. */
 static unsigned char io_tries(unsigned char op, const struct options *o,
                               const struct geometry *g, unsigned lba,
                               unsigned count, unsigned char *buf,
                               unsigned tries)
 {
     unsigned char status = ST_OK;
-    unsigned changes = 0;
 
     while (tries > 0) {
         status = disk_io(op, o->drive, lba / g->sectors / g->heads,
@@ -249,10 +249,9 @@ static unsigned char io_tries(unsigned char op, const struct options *o,
         if (status == ST_OK)
             return ST_OK;
         disk_reset(o->drive);
-        if (status == ST_TIMEOUT || status == ST_WRITE_PROTECT)
+        if (status == ST_TIMEOUT || status == ST_WRITE_PROTECT ||
+            status == ST_CHANGED)
             break;
-        if (status == ST_CHANGED && changes++ < 2)
-            continue;
         tries--;
     }
     return status;
@@ -269,6 +268,14 @@ static int drive_failure(unsigned char status)
            status == ST_SEEK;
 }
 
+/* Whether a status ends a command whatever its options: the drive's
+ * failure, or another disk in it.  Neither is a sector to retry, to
+ * report as unreadable or to fill. */
+static int fatal_status(unsigned char status)
+{
+    return drive_failure(status) || status == ST_CHANGED;
+}
+
 static void not_ready(const struct options *o, unsigned char status)
 {
     char name[3];
@@ -277,7 +284,10 @@ static void not_ready(const struct options *o, unsigned char status)
     name[1] = ':';
     name[2] = '\0';
     progress_break();
-    if (status == ST_TIMEOUT)
+    if (status == ST_CHANGED)
+        out_error("the disk in ", name, " was changed while FDIMG was "
+                  "using it", (char *)NULL);
+    else if (status == ST_TIMEOUT)
         out_error("drive ", name, " is not ready: is there a disk in it?",
                   (char *)NULL);
     else
@@ -289,7 +299,8 @@ static void not_ready(const struct options *o, unsigned char status)
  * in the transfer buffer.  The run is tried whole, twice at most, and
  * then sector by sector, each with every retry.  status[i] is ST_OK or
  * why sector lba + i could not be read.  Returns 0, or -1 if the drive
- * is not ready or fails, which ends the command. */
+ * is not ready or fails, or the disk was changed, which has been
+ * reported and ends the command. */
 static int read_run(const struct options *o, const struct geometry *g,
                     unsigned lba, unsigned count, unsigned char *buf,
                     unsigned char *status)
@@ -303,16 +314,28 @@ static int read_run(const struct options *o, const struct geometry *g,
         memset(status, ST_OK, count);
         return 0;
     }
-    for (i = 0; i < count && !drive_failure(st); i++) {
+    for (i = 0; i < count && !fatal_status(st); i++) {
         if (count > 1)
             st = io_tries(DISK_READ, o, g, lba + i, 1, buf + i * SECTOR,
                           o->retries + 1);
         status[i] = st;
     }
-    if (drive_failure(st)) {
+    if (fatal_status(st)) {
         not_ready(o, st);
         return -1;
     }
+    return 0;
+}
+
+/* Asks the drive's change line, where there is one, whether the disk is
+ * still the one the command began with.  Returns 1, or 0 after
+ * reporting that it is not.  Called before each chunk, so that a change
+ * is met before the next read or write and not by it. */
+static int same_disk(const struct options *o)
+{
+    if (disk_changed(o->drive) != 1)
+        return 1;
+    not_ready(o, ST_CHANGED);
     return 0;
 }
 
@@ -401,7 +424,12 @@ static int disk_geometry(const struct options *o, struct geometry *g,
                       (char *)NULL);
             return 0;
         }
-        disk_reset(o->drive);
+        /* Not looked at, but made ready: this is the disk from here on */
+        det->status = geometry_settle(o->drive, o->retries);
+        if (fatal_status(det->status)) {
+            not_ready(o, det->status);
+            return 0;
+        }
         return 1;
     }
 
@@ -411,6 +439,9 @@ static int disk_geometry(const struct options *o, struct geometry *g,
         return 1;
     case DETECT_NO_DISK:
         not_ready(o, det->status);
+        return 0;
+    case DETECT_CHANGED:
+        not_ready(o, ST_CHANGED);
         return 0;
     case DETECT_UNREADABLE:
         out_error("the first sector of the disk in ", name,
@@ -461,7 +492,7 @@ static int read_for_plan(const struct options *o, const struct geometry *g,
 
         if (n > count - done)
             n = count - done;
-        if (read_run(o, g, lba + done, n, buf, status) != 0)
+        if (!same_disk(o) || read_run(o, g, lba + done, n, buf, status) != 0)
             return -1;
         for (i = 0; i < n; i++) {
             if (status[i] == ST_OK) {
@@ -643,6 +674,8 @@ int cmd_read(const struct options *o)
         unsigned n = chunk_sectors(&g, lba);
         unsigned i = 0;
 
+        if (!same_disk(o))
+            goto fail;
         while (i < n) {
             unsigned j, k;
 
@@ -890,7 +923,13 @@ int cmd_write(const struct options *o)
     /* FDIMG does not format: the disk must already be laid out as the
      * image is.  --geometry says that it is, without looking. */
     if (o->have_geometry) {
-        disk_reset(o->drive);
+        unsigned char st = geometry_settle(o->drive, o->retries);
+
+        if (fatal_status(st)) {
+            not_ready(o, st);
+            out_str(stderr, "Nothing was written.\n");
+            goto refuse;
+        }
     } else {
         struct geometry on_disk;
 
@@ -932,7 +971,8 @@ int cmd_write(const struct options *o)
         unsigned n = chunk_sectors(&g, lba);
         unsigned char st;
 
-        if (!read_image(o, fd, n))
+        /* before every write: the disk the question was asked about */
+        if (!same_disk(o) || !read_image(o, fd, n))
             goto fail;
         memcpy(buf, filebuf, n * SECTOR);
         /* From here the disk may be changed, whatever the BIOS then
@@ -945,7 +985,7 @@ int cmd_write(const struct options *o)
             if (st == ST_WRITE_PROTECT && written == 0)
                 attempted = 0;
             progress_break();
-            if (drive_failure(st)) {
+            if (fatal_status(st)) {
                 not_ready(o, st);
             } else if (st == ST_WRITE_PROTECT) {
                 out_error("the disk in ", name, " is write-protected",
@@ -1100,7 +1140,7 @@ int cmd_verify(const struct options *o)
         unsigned n = chunk_sectors(&g, lba);
         unsigned i = 0;
 
-        if (!read_image(o, fd, n))
+        if (!same_disk(o) || !read_image(o, fd, n))
             goto fail;
         while (i < n) {
             unsigned j;

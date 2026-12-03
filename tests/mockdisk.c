@@ -48,6 +48,31 @@ void mock_insert(int drive, int type, const struct geometry *media,
     memcpy(d->data, data, bytes);
 }
 
+/* The disk is changed, if its time has come. */
+static void maybe_change(struct mock_drive *d)
+{
+    if (d->change_after == 0 || d->reads + d->writes < d->change_after)
+        return;
+    d->change_after = 0;
+    d->changed = 1;
+    d->swapped = 1;
+    if (d->swap != NULL)
+        memcpy(d->data, d->swap, (size_t)GEOMETRY_SECTORS(&d->media) * SECTOR);
+}
+
+int disk_changed(unsigned char drive)
+{
+    struct mock_drive *d;
+
+    if (drive >= MOCK_DRIVES)
+        abort();
+    d = &mock.drive[drive];
+    maybe_change(d);
+    if (!d->change_line || !d->present)
+        return -1;
+    return d->changed;
+}
+
 unsigned char *disk_buffer(void)
 {
     return transfer;
@@ -93,6 +118,7 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
         abort();
 
     d = &mock.drive[drive];
+    maybe_change(d);
     if (op == DISK_READ)
         d->reads++;
     else
@@ -132,6 +158,8 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
         } else {
             if (d->write_fault[lba + i] != 0)
                 return d->write_fault[lba + i];
+            if (d->swapped)
+                d->swap_writes++;
             memcpy(where, buf + i * SECTOR, SECTOR);
             if (d->write_corrupt[lba + i])
                 where[0] ^= 0xFF;
