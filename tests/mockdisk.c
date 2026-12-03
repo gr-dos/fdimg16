@@ -119,6 +119,11 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
 
     d = &mock.drive[drive];
     maybe_change(d);
+    if (d->hook != NULL && d->hook_after != 0 &&
+        d->reads + d->writes >= d->hook_after) {
+        d->hook_after = 0;
+        d->hook();
+    }
     if (op == DISK_READ)
         d->reads++;
     else

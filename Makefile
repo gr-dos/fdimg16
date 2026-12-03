@@ -44,8 +44,8 @@ STACK_BYTES = 4096
 # Everything but the machine: built for DOS with biosdisk.c, and for the
 # host tests with tests/mockdisk.c in its place.
 CORE = src/main.c src/image.c src/geom.c src/fat.c src/out.c
-SRCS = $(CORE) src/biosdisk.c
-HDRS = src/fdimg.h src/disk.h src/geom.h src/fat.h src/out.h
+SRCS = $(CORE) src/biosdisk.c src/file.c
+HDRS = src/fdimg.h src/disk.h src/file.h src/geom.h src/fat.h src/out.h
 
 OBJS = $(patsubst src/%.c,build/dos/%.obj,$(SRCS))
 
@@ -77,9 +77,9 @@ $(TOOLS_ENV): $(LIBC16)
 # The host unit tests: each is its test and the sources it tests.
 test_fat_SRCS   = tests/test_fat.c src/fat.c
 test_geom_SRCS  = tests/test_geom.c tests/mockdisk.c src/geom.c src/fat.c
-test_image_SRCS = tests/test_image.c tests/mockdisk.c $(CORE)
+test_image_SRCS = tests/test_image.c tests/mockdisk.c tests/mockfile.c $(CORE)
 
-UNIT_HDRS = tests/unit.h tests/mockdisk.h
+UNIT_HDRS = tests/unit.h tests/mockdisk.h tests/mockfile.h src/file.c
 
 define unit_rules
 build/$(1): $$($(1)_SRCS) $$(UNIT_HDRS) $$(HDRS)

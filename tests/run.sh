@@ -363,7 +363,11 @@ rc 8 0
 check "$s step 8: --quiet says nothing of progress" \
     sh -c "! grep -q Reading $s/O8.TXT"
 count 8 "Sectors read:" 2880
-check "$s step 8: image replaced" cmp -s $s/old.img src.img
+# (the new file has the name as the command line gave it: DOSBox-X's C:
+# is a directory of the host's, where OLD.IMG is not old.img)
+check "$s step 8: image replaced" cmp -s $s/[Oo][Ll][Dd].[Ii][Mm][Gg] src.img
+check "$s step 8: no temporary file left" \
+    sh -c "! ls $s | grep -q '^~FDI'"
 rc 9 1
 
 rc 10 1

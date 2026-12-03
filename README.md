@@ -176,7 +176,8 @@ one bad sector costs only itself. The summary counts sectors read,
 skipped and unreadable separately.
 
 Without `--recover`, `READ` stops at the first sector it cannot read,
-reports it, removes the partial image file and exits with status 1.
+reports it and exits with status 1, leaving no image (and any image
+that was to be replaced as it was: see The image file).
 FDIMG never puts anything in an image in place of a sector that it was
 asked for and could not read, unless told to:
 
@@ -201,6 +202,34 @@ A failure of the drive rather than of a sector (not ready, controller
 failure, seek failure: what an empty drive or an open door gives,
 depending on the BIOS) ends any command with status 1, `--recover` or
 not. It is not treated as 2,880 unreadable sectors.
+
+### The image file
+
+`READ` writes to a temporary file, `~FDInnn.$$$`, in the directory the
+image is to be in, and gives it the image's name only when the whole
+disk has been read, the file is closed, and DOS reports it to be
+exactly the image's length. Until then nothing has the image's name
+that did not before. If the read fails, is refused, or is stopped with
+Ctrl-C, the temporary file is removed and there is no image.
+
+An image file that exists is not replaced without `--overwrite`,
+whether it was there when FDIMG began or appeared while it read: the
+temporary file is created as a new file and renamed to a name no file
+has, never onto one. With `--overwrite` the existing image is left
+alone until the new one is whole. It is then renamed aside to another
+`~FDInnn.$$$`, the new image is renamed into place, and the old one is
+deleted last. If the new image cannot be put in place the old one is
+renamed back, so every failure, at any point, leaves the existing image
+as it was. Because both exist until the end, the drive needs room for
+the whole new image without counting the old one.
+
+If DOS refuses a rename or a delete on the way back, FDIMG cannot
+finish tidying and says exactly which file is where: an old image that
+could not be put back, or deleted, is named with its `~FDInnn.$$$`
+name. A `~FDInnn.$$$` file that is already in the directory (one such,
+or one left when the machine was switched off part way) is never
+opened or written over; the next free number is used. Such files can
+be deleted, or renamed if they are an image worth keeping.
 
 ### A disk changed part way
 
@@ -383,7 +412,8 @@ There are three layers, because no single one can show everything:
 - **Host unit tests** (`make unit`, part of `make test`). Everything
   except `src/biosdisk.c` is compiled for the host and run against
   `tests/mockdisk.c`, pretend drives that behave as a BIOS does and
-  fail to order. `tests/test_fat.c` checks boot-sector validation and
+  fail to order, and `tests/mockfile.c`, which makes each call on the
+  image file fail to order. `tests/test_fat.c` checks boot-sector validation and
   the allocation plan; `tests/test_geom.c` the formats and the probe,
   for every format in every drive type; `tests/test_image.c` runs whole
   command lines and checks the exit status, the output, the image file
@@ -427,6 +457,7 @@ a merge changes `VERSION`.
 - `src/fat.c`: FAT12 boot sectors and the allocated-only plan
 - `src/biosdisk.c`: INT 13h and the DOS calls, the only code that
   touches the machine (`src/disk.h` is its interface)
+- `src/file.c`: the image file's calls on DOS (`src/file.h`)
 - `src/out.c`: writing text and numbers
 - `help/FDIMG.txt`: the `HELP FDIMG` topic for GR-DOS
 - `tests/`: the tests described above

@@ -30,6 +30,7 @@
 
 #include "disk.h"
 #include "fat.h"
+#include "file.h"
 #include "geom.h"
 #include "out.h"
 
@@ -591,25 +592,147 @@ static int was_interrupted(void)
 /* ------------------------------------------------------------------ */
 /* READ */
 
+/* ------------------------------------------------------------------
+ * READ's image file
+ *
+ * An image is written to a temporary file in the directory it is to
+ * be in (~FDInnn.$$$), and only when that is whole, closed and of the
+ * right length is it given the image's name.  An image that is
+ * already there (--overwrite) is not touched until then: it is renamed
+ * aside to another ~FDInnn.$$$, the new one is renamed into place, and
+ * the old one is deleted last.  If a step fails the ones before it
+ * are undone, and a file that cannot be removed or renamed back stays
+ * under its ~FDInnn.$$$ name, which the user is told.  The temporary
+ * file is created as a new file, so one kept from an earlier failure
+ * is never written over.  (GR-Tree and GR-DOS's MOVE replace a file
+ * the same way.)
+ */
+
+#define SCRATCH_NAMES 1000
+#define PATH_BYTES 144          /* a command line's 127, and a name */
+
+/* The nth name ~FDInnn.$$$ in the directory of the path. */
+static void scratch_at(const char *path, char *out, unsigned n)
+{
+    unsigned dir = strlen(path);
+
+    while (dir > 0 && path[dir - 1] != '\\' && path[dir - 1] != '/' &&
+           path[dir - 1] != ':')
+        dir--;
+    memcpy(out, path, dir);
+    strcpy(out + dir, "~FDI000.$$$");
+    out[dir + 4] = (char)('0' + n / 100);
+    out[dir + 5] = (char)('0' + n / 10 % 10);
+    out[dir + 6] = (char)('0' + n % 10);
+}
+
+/* Removes a file this command made. */
+static void discard(const char *path)
+{
+    if (file_remove(path) != 0 && file_exists(path)) {
+        out_str(stderr, "This file could not be removed and is left on "
+                        "the disk: ");
+        out_str(stderr, path);
+        fputc('\n', stderr);
+    }
+}
+
+/* Gives the finished temporary file the image's name.  Returns 1, or 0
+ * after reporting why not; the image that was there, if any, is then
+ * as it was, or the user has been told what it is called now. */
+static int publish(const struct options *o, const char *temp)
+{
+    static char aside[PATH_BYTES];
+    unsigned i;
+    int e;
+
+    aside[0] = '\0';
+    if (file_exists(o->image)) {
+        if (!o->overwrite) {
+            /* made by something else since FDIMG looked */
+            out_error(o->image, " exists; give --overwrite to replace it",
+                      (char *)NULL);
+            discard(temp);
+            return 0;
+        }
+        for (i = 0; i < SCRATCH_NAMES; i++) {
+            scratch_at(o->image, aside, i);
+            if (file_exists(aside))
+                continue;
+            if (file_rename(o->image, aside) == 0)
+                break;
+            if (!file_exists(aside))
+                i = SCRATCH_NAMES;      /* not for the name being taken */
+        }
+        if (i >= SCRATCH_NAMES) {
+            out_error("cannot replace ", o->image, ": the existing file "
+                      "cannot be renamed aside", (char *)NULL);
+            out_str(stderr, "It is unchanged.\n");
+            discard(temp);
+            return 0;
+        }
+    }
+    /* Never onto a file: file_rename fails if one has the name now. */
+    if (file_rename(temp, o->image) != 0) {
+        e = errno;
+        out_error("cannot name the image ", o->image, ": ", strerror(e),
+                  (char *)NULL);
+        if (aside[0] == '\0') {
+            discard(temp);
+        } else if (file_rename(aside, o->image) == 0) {
+            out_str(stderr, "The existing image is unchanged.\n");
+            discard(temp);
+        } else {
+            /* both are whole, under other names: keep both */
+            out_str(stderr, "The existing image could not be put back.  "
+                            "It is kept as: ");
+            out_str(stderr, aside);
+            out_str(stderr, "\nThe new image is kept as: ");
+            out_str(stderr, temp);
+            fputc('\n', stderr);
+        }
+        return 0;
+    }
+    if (aside[0] != '\0' && file_remove(aside) != 0 && file_exists(aside)) {
+        out_str(stderr, "fdimg: the image was replaced, but the old one "
+                        "could not be removed and is kept as: ");
+        out_str(stderr, aside);
+        fputc('\n', stderr);
+    }
+    return 1;
+}
+
 int cmd_read(const struct options *o)
 {
+    static char temp[PATH_BYTES];
     struct geometry g;
     struct detected det;
     unsigned char status[CHUNK_SECTORS];
     unsigned char *buf = disk_buffer();
     unsigned total, lba;
     unsigned long bytes, room;
-    int fd;
+    unsigned i;
+    int fd = -1;
     int existed;
 
     memset(&fdimg_stats, 0, sizeof fdimg_stats);
     if (!check_drive(o) || !check_image_drive(o))
         return EXIT_ERROR;
 
-    existed = access(o->image, 0) == 0;
+    if (strlen(o->image) + sizeof "~FDI000.$$$" > sizeof temp) {
+        out_error("the image's name is too long", (char *)NULL);
+        return EXIT_ERROR;
+    }
+    /* Said now, before the disk is read; publish() is what enforces it. */
+    existed = file_exists(o->image);
     if (existed && !o->overwrite) {
         out_error(o->image, " exists; give --overwrite to replace it",
                   (char *)NULL);
+        return EXIT_ERROR;
+    }
+    if (existed && file_length(o->image) < 0) {
+        out_error("cannot replace ", o->image, ": it is not a file that "
+                  "can be opened", (char *)NULL);
         return EXIT_ERROR;
     }
 
@@ -634,29 +757,39 @@ int cmd_read(const struct options *o)
         }
     }
 
-    /* Room for the image, counting the file it replaces. */
+    /* Room for the image.  The file it replaces is not room: that one
+     * stays until the new one is whole. */
     room = sys_disk_free(image_drive(o->image));
-    if (room != 0xFFFFFFFFUL && existed) {
-        fd = open(o->image, O_RDONLY | O_BINARY);
-        if (fd >= 0) {
-            long old = file_size(fd);
-
-            close(fd);
-            if (old > 0)
-                room += (unsigned long)old;
-        }
-    }
     if (room < bytes) {
         out_error("not enough room for ", o->image, ": the image is ",
                   format_name(&g), " and the drive has less free",
                   (char *)NULL);
+        if (existed)
+            out_str(stderr, "The existing image is kept until the new one "
+                            "is whole, so there must be room for both.\n");
         return EXIT_ERROR;
     }
 
-    fd = open(o->image, O_WRONLY | O_CREAT | O_TRUNC | O_BINARY, 0600);
+    /* From here a file of this command's is on the disk, and Ctrl-C is
+     * only noted, so that it is taken away again. */
+    interrupted = 0;
+    signal(SIGINT, on_interrupt);
+    for (i = 0; i < SCRATCH_NAMES; i++) {
+        scratch_at(o->image, temp, i);
+        fd = file_create(temp);
+        if (fd >= 0 || errno != EEXIST)
+            break;
+    }
     if (fd < 0) {
-        out_error("cannot create ", o->image, ": ", strerror(errno),
-                  (char *)NULL);
+        signal(SIGINT, SIG_DFL);
+        if (i >= SCRATCH_NAMES)
+            out_error("cannot create ", o->image, ": no name is free for a "
+                      "temporary file (~FDInnn.$$$)", (char *)NULL);
+        else
+            out_error("cannot create ", o->image, ": ", strerror(errno),
+                      (char *)NULL);
+        if (existed)
+            out_str(stderr, "The existing image is unchanged.\n");
         return EXIT_ERROR;
     }
 
@@ -674,8 +807,6 @@ int cmd_read(const struct options *o)
         }
     }
 
-    interrupted = 0;
-    signal(SIGINT, on_interrupt);
     progress_begin(o, "Reading");
 
     for (lba = 0; lba < total; ) {
@@ -726,7 +857,7 @@ int cmd_read(const struct options *o)
             i = j;
         }
 
-        if (write(fd, buf, n * SECTOR) != (int)(n * SECTOR)) {
+        if (file_write(fd, buf, n * SECTOR) != (int)(n * SECTOR)) {
             progress_break();
             out_error("cannot write ", o->image,
                       ": the disk is full, or the write failed",
@@ -740,15 +871,28 @@ int cmd_read(const struct options *o)
             progress(lba, total);
     }
 
-    signal(SIGINT, SIG_DFL);
-    if (close(fd) != 0) {
+    i = file_close(fd) != 0;
+    fd = -1;
+    if (i) {
         progress_break();
         out_error("cannot write ", o->image, ": ", strerror(errno),
                   (char *)NULL);
-        remove(o->image);
-        return EXIT_ERROR;
+        goto fail;
+    }
+    /* What DOS has of it, not what was handed to DOS. */
+    if (file_length(temp) < 0 || (unsigned long)file_length(temp) != bytes) {
+        progress_break();
+        out_error("cannot write ", o->image, ": the file written is not "
+                  "the whole image", (char *)NULL);
+        goto fail;
     }
     unreadable_flush();
+    if (!publish(o, temp)) {
+        signal(SIGINT, SIG_DFL);
+        progress_break();
+        return EXIT_ERROR;
+    }
+    signal(SIGINT, SIG_DFL);
     progress_end(total, 1);
 
     out_count("Sectors read:       ", fdimg_stats.done);
@@ -767,8 +911,11 @@ fail:
     signal(SIGINT, SIG_DFL);
     unreadable_flush();
     progress_break();
-    close(fd);
-    remove(o->image);
+    if (fd >= 0)
+        file_close(fd);
+    discard(temp);
+    if (existed)
+        out_str(stderr, "The existing image is unchanged.\n");
     return EXIT_ERROR;
 }
 

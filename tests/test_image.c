@@ -5,6 +5,7 @@
  */
 
 #include <fcntl.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@
 #include "geom.h"
 #include "mkfat.h"
 #include "mockdisk.h"
+#include "mockfile.h"
 #include "unit.h"
 
 static char dir[64];
@@ -659,9 +661,17 @@ static void test_image_file(void)
     CHECK(has(err, "not enough room") && !exists(img));
     mock.free_bytes = 1474560UL;
     CHECK(run("", "read", "a:", img, NULL) == EXIT_OK);
-    /* the file being replaced counts as room */
-    mock.free_bytes = 0;
+    /* The file being replaced is not room: it stays until the new one
+     * is whole, so there must be room for both. */
+    spit(img, old, sizeof old);
+    mock.free_bytes = 1474559UL;
+    mockfile_reset();
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "not enough room") && has(err, "room for both"));
+    CHECK(file_is(img, old, sizeof old) && mockfile.creates == 0);
+    mock.free_bytes = 1474560UL;
     CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_OK);
+    CHECK(file_is(img, disk, BYTES(G1440)));
     mock.free_bytes = 0xFFFFFFFFUL;
 
     /* a directory that is not there */
@@ -766,6 +776,211 @@ static void test_write_safeguards(void)
     free(image);
     free(blank);
     free(blank720);
+}
+
+/* ------------------------------------------------------------------ */
+/* READ's image file: nothing that goes wrong costs the image that was
+ * there, and nothing of FDIMG's is left behind without being named */
+
+static const unsigned char old_image[] = "the image that was there";
+static char scratch0[80], scratch1[80], scratch2[80];
+
+static void interrupt(void)
+{
+    raise(SIGINT);
+}
+
+static void appear(void)
+{
+    spit(img, old_image, sizeof old_image);
+}
+
+/* "fdimg read a: IMG --overwrite [option]" over the old image, which
+ * must be as it was after a failure, with no temporary file left. */
+static int replace(const unsigned char *disk, char *option)
+{
+    int status;
+
+    remove(scratch0);
+    remove(scratch1);
+    spit(img, old_image, sizeof old_image);
+    mock.drive[0].reads = 0;
+    status = run("", "read", "a:", img, "--overwrite", option, NULL);
+    if (status == EXIT_OK) {
+        CHECK(file_is(img, disk, BYTES(G1440)));
+    } else {
+        CHECK(file_is(img, old_image, sizeof old_image));
+        CHECK(has(err, "The existing image is unchanged") ||
+              has(err, "It is unchanged"));
+    }
+    CHECK(!exists(scratch0) && !exists(scratch1));
+    mockfile_reset();
+    return status;
+}
+
+static void test_read_replace(void)
+{
+    static const unsigned char kept[] = "kept from an earlier failure";
+    unsigned char *disk = patterned(G1440);
+    unsigned char *other = zeros(G1440);
+    struct mock_drive *a = &mock.drive[0];
+    char name[80], leaf[16];
+    unsigned i;
+
+    path(scratch0, "~FDI000.$$$");
+    path(scratch1, "~FDI001.$$$");
+    path(scratch2, "~FDI002.$$$");
+    mock_reset();
+    mockfile_reset();
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+
+    /* as it should go */
+    CHECK(replace(disk, NULL) == EXIT_OK);
+
+    /* the disk: a sector that cannot be read, the drive failing, the
+     * disk changed, Ctrl-C */
+    a->read_fault[1000] = ST_CRC;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "could not be read"));
+    a->read_fault[1000] = ST_TIMEOUT;
+    CHECK(replace(disk, "--recover") == EXIT_ERROR);
+    CHECK(has(err, "not ready"));
+    a->read_fault[1000] = 0;
+    a->change_after = 40;
+    a->swap = other;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "was changed"));
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    a->hook = interrupt;
+    a->hook_after = 40;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "interrupted"));
+    /* Ctrl-C with no image there before: none after */
+    remove(img);
+    a->reads = 0;
+    a->hook_after = 40;
+    CHECK(run("", "read", "a:", img, NULL) == EXIT_ERROR);
+    CHECK(has(err, "interrupted") && !exists(img) && !exists(scratch0));
+    a->hook = NULL;
+
+    /* the image's drive: the file cannot be made, a write fails or
+     * comes up short (a full disk), the close fails, or the file that
+     * was written is not all there */
+    mockfile.create.nth = 1;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot create") && a->reads != 0);
+    mockfile.write.nth = 1;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot write"));
+    mockfile.write.nth = 100;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot write"));
+    mockfile.write.nth = 77;
+    mockfile.short_write = 1;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "the disk is full"));
+    mockfile.close.nth = 1;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot write"));
+    mockfile.lost.nth = 160;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "not the whole image"));
+
+    /* putting it in place: the old image cannot be renamed aside */
+    mockfile.rename.nth = 1;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be renamed aside"));
+    /* ... or the new one cannot be given the name, and the old one is
+     * put back */
+    mockfile.rename.nth = 2;
+    CHECK(replace(disk, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot name the image"));
+    /* ... and cannot be put back: both are kept, and named */
+    spit(img, old_image, sizeof old_image);
+    mockfile.rename.nth = 2;
+    mockfile.rename.count = 2;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "could not be put back") && !exists(img));
+    CHECK(has(err, scratch1) && file_is(scratch1, old_image, sizeof old_image));
+    CHECK(has(err, scratch0) && file_is(scratch0, disk, BYTES(G1440)));
+    mockfile_reset();
+    /* The old image cannot be deleted at the end: the new one is in
+     * place, and the old one is named. */
+    remove(scratch0);
+    remove(scratch1);
+    spit(img, old_image, sizeof old_image);
+    mockfile.remove.nth = 1;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_OK);
+    CHECK(file_is(img, disk, BYTES(G1440)));
+    CHECK(has(err, "could not be removed") && has(err, scratch1));
+    CHECK(file_is(scratch1, old_image, sizeof old_image));
+    mockfile_reset();
+    /* a temporary file that cannot be taken away is named too */
+    remove(scratch1);
+    spit(img, old_image, sizeof old_image);
+    mockfile.write.nth = 3;
+    mockfile.remove.nth = 1;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "left on the disk") && has(err, scratch0));
+    CHECK(file_is(img, old_image, sizeof old_image) && exists(scratch0));
+    mockfile_reset();
+    remove(scratch0);
+
+    /* Names that are taken, by files kept from earlier failures: they
+     * are passed over, for the temporary file and for the old image,
+     * and not written to. */
+    spit(scratch0, kept, sizeof kept);
+    spit(scratch1, kept, sizeof kept);
+    spit(img, old_image, sizeof old_image);
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_OK);
+    CHECK(file_is(img, disk, BYTES(G1440)));
+    CHECK(file_is(scratch0, kept, sizeof kept));
+    CHECK(file_is(scratch1, kept, sizeof kept));
+    CHECK(!exists(scratch2));
+    /* and a failure among them leaves them, and the old image */
+    spit(img, old_image, sizeof old_image);
+    mockfile.rename.nth = 2;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(file_is(img, old_image, sizeof old_image));
+    CHECK(file_is(scratch0, kept, sizeof kept));
+    CHECK(file_is(scratch1, kept, sizeof kept));
+    CHECK(!exists(scratch2));
+    mockfile_reset();
+    /* every name taken */
+    strcpy(leaf, "~FDI000.$$$");
+    for (i = 2; i < 1000; i++) {
+        leaf[4] = (char)('0' + i / 100);
+        leaf[5] = (char)('0' + i / 10 % 10);
+        leaf[6] = (char)('0' + i % 10);
+        path(name, leaf);
+        spit(name, kept, 1);
+    }
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "no name is free"));
+    CHECK(file_is(img, old_image, sizeof old_image));
+    CHECK(file_is(scratch0, kept, sizeof kept));
+    for (i = 0; i < 1000; i++) {
+        leaf[4] = (char)('0' + i / 100);
+        leaf[5] = (char)('0' + i / 10 % 10);
+        leaf[6] = (char)('0' + i % 10);
+        path(name, leaf);
+        remove(name);
+    }
+
+    /* Without --overwrite an image is not replaced, whenever it came
+     * to be there: before FDIMG looked, or while it read the disk. */
+    remove(img);
+    a->reads = 0;
+    a->hook = appear;
+    a->hook_after = 100;
+    CHECK(run("", "read", "a:", img, NULL) == EXIT_ERROR);
+    CHECK(has(err, "exists") && has(err, "--overwrite"));
+    CHECK(file_is(img, old_image, sizeof old_image) && !exists(scratch0));
+    a->hook = NULL;
+
+    remove(img);
+    free(disk);
+    free(other);
 }
 
 /* Puts a blank disk of format `disk` (an index in formats[]) in drive
@@ -1354,6 +1569,7 @@ int main(void)
     test_bad_cluster();
     test_image_file();
     test_write_safeguards();
+    test_read_replace();
     test_write_geometry();
     test_write_failures();
     test_verify();

@@ -463,6 +463,7 @@ check "$s: the disk was not written" cmp -s $s/b.img src.img
 s=gempty
 mkdir $s
 cp hd0.img $s/hd.img
+mcopy -i "$s/hd.img@@$HD_OFFSET" two.dat ::KEEP.IMG || exit 2
 cat > $s/steps.txt <<'EOS'
 fdimg info b: >c:\o1.txt
 call rc 1
@@ -470,12 +471,20 @@ fdimg read b: c:\none.img >c:\o2.txt
 call rc 2
 fdimg read b: c:\none.img --geometry=1.44M --recover >c:\o3.txt
 call rc 3
+fdimg read b: c:\keep.img --geometry=1.44M --recover --overwrite >c:\o4.txt
+call rc 4
+dir c:\ >c:\o5.txt
 EOS
 boot $s -device floppy,unit=1
 rc 1 1
 rc 2 1
 rc 3 1
 check "$s: no image of no disk" [ ! -e $s/NONE.IMG ]
+# a READ that fails leaves the image that was to be replaced
+rc 4 1
+check "$s step 4: the existing image is as it was" cmp -s $s/KEEP.IMG two.dat
+check "$s step 4: no temporary file left" sh -c "! grep -q '~FDI' $s/O5.TXT"
+check "$s step 4: (the listing has the image)" grep -q 'KEEP' $s/O5.TXT
 
 # ------------------------------------------------------------------
 

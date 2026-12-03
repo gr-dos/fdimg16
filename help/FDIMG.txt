@@ -30,7 +30,8 @@ Syntax
                cylinders/heads/sectors, such as 80/2/18.
   --verify     WRITE: reads back and compares each track written.
   --yes        WRITE: does not ask before replacing the disk. Also -y.
-  --overwrite  READ: replaces an image file that exists.
+  --overwrite  READ: replaces an image file that exists, once the new
+               image is whole. A READ that fails leaves the old one.
   --quiet      Shows no progress. Also -q.
   --help       Shows the usage. --version shows the version.
 

@@ -42,6 +42,10 @@ struct mock_drive {
     unsigned char write_corrupt[MOCK_SECTORS];
     unsigned long reads, writes;        /* disk_io calls */
     unsigned highest_cylinder;          /* asked for, since the insert */
+    /* Called before the disk_io call after this many (0 for never):
+     * what happens to the machine while a command runs. */
+    unsigned long hook_after;
+    void (*hook)(void);
 };
 
 struct mock {
