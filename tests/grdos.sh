@@ -332,6 +332,30 @@ fdimg write c:\big.img b: --yes >c:\o1.txt
 call rc 1
 fdimg verify b: c:\big.img >c:\o2.txt
 call rc 2
+fdimg write c:\big.img b: --yes --geometry=1.44M >c:\o3.txt
+call rc 3
+EOS
+boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
+rc 1 1
+rc 2 1
+# --geometry does not get an image written to a disk that is plainly
+# of another format
+rc 3 1
+check "$s: the disk was not written" cmp -s $s/b.img src.img
+
+# ... nor a smaller image to part of a larger disk
+s=gpart
+mkdir $s
+mkdisk src.img 1440
+cp src.img $s/b.img
+mkdisk small.img 720
+cp hd0.img $s/hd.img
+mcopy -i "$s/hd.img@@$HD_OFFSET" small.img ::SMALL.IMG || exit 2
+cat > $s/steps.txt <<'EOS'
+fdimg write c:\small.img b: --yes >c:\o1.txt
+call rc 1
+fdimg write c:\small.img b: --yes --geometry=720K >c:\o2.txt
+call rc 2
 EOS
 boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
 rc 1 1

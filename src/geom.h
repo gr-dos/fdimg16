@@ -85,4 +85,30 @@ unsigned char geometry_settle(unsigned char drive, unsigned retries);
 int geometry_detect(unsigned char drive, unsigned retries, struct detected *d,
                     struct geometry *named);
 
+/* geometry_check's results */
+#define CHECK_OK      0
+#define CHECK_NO_DISK 1         /* the drive is not ready, or fails */
+#define CHECK_ABSENT  2         /* the disk does not have the layout */
+#define CHECK_LARGER  3         /* the disk has more than the layout */
+#define CHECK_CHANGED 4         /* the disk was changed meanwhile */
+
+/* Looks for evidence against the disk in `drive` being laid out as g,
+ * before it is written as g on --geometry's word.  --geometry is for
+ * the disk whose format cannot be found (an unreadable or foreign boot
+ * sector, a bad sector that fools the probe, a layout that is no
+ * standard one); it is not leave to write a disk that plainly has
+ * another, of which a write would replace part or run off the end.
+ *
+ * The layout is absent if the last sector of a track cannot be read on
+ * any of the first three cylinders, nor the second side on any of
+ * them, nor any of three sectors of the last cylinder.  The disk is
+ * larger if the sector after a track's last can be read, or a side or
+ * (in a 1.2M drive) a cylinder 79 that the layout does not have.
+ * Anything short of that is left to --geometry: one unreadable sector
+ * proves nothing, and the boot sector's numbers are not asked.  As in
+ * geometry_detect, no cylinder past the first few is read in a drive
+ * the BIOS cannot describe.  *status is the first sector's. */
+int geometry_check(unsigned char drive, unsigned retries,
+                   const struct geometry *g, unsigned char *status);
+
 #endif

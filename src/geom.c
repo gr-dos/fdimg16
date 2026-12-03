@@ -227,6 +227,29 @@ unsigned char geometry_settle(unsigned char drive, unsigned retries)
     return status;
 }
 
+/* The most sectors a track can have in a drive of this type, whose
+ * BIOS gave `max`. */
+static unsigned char most_sectors(int type, const struct geometry *max)
+{
+    unsigned char most;
+
+    switch (type) {
+    case DRIVE_2880K: most = 36; break;
+    case DRIVE_1440K: most = 18; break;
+    case DRIVE_1200K: most = 15; break;
+    default:          most = 9;  break;
+    }
+    /* Nothing is asked of a drive that its BIOS says it cannot do.  A
+     * PC's BIOS gives the largest disk the drive takes, so this changes
+     * nothing there.  An emulator's may give the disk image's own
+     * geometry and then read whatever sector the numbers work out to,
+     * so that on a 320K image "sector 9" is the next track's first:
+     * there this is what keeps the probe honest. */
+    if (max->sectors != 0 && (max->sectors < most || type == DRIVE_UNKNOWN))
+        most = max->sectors;
+    return most;
+}
+
 static int detect(unsigned char drive, unsigned retries, struct detected *d,
                   struct geometry *named);
 
@@ -250,21 +273,7 @@ static int detect(unsigned char drive, unsigned retries, struct detected *d,
 
     memset(d, 0, sizeof *d);
     d->drive_type = disk_drive_type(drive, &max);
-    switch (d->drive_type) {
-    case DRIVE_2880K: most = 36; break;
-    case DRIVE_1440K: most = 18; break;
-    case DRIVE_1200K: most = 15; break;
-    default:          most = 9;  break;
-    }
-    /* Nothing is asked of a drive that its BIOS says it cannot do.  A
-     * PC's BIOS gives the largest disk the drive takes, so this changes
-     * nothing there.  An emulator's may give the disk image's own
-     * geometry and then read whatever sector the numbers work out to,
-     * so that on a 320K image "sector 9" is the next track's first:
-     * there this is what keeps the probe honest. */
-    if (max.sectors != 0 &&
-        (max.sectors < most || d->drive_type == DRIVE_UNKNOWN))
-        most = max.sectors;
+    most = most_sectors(d->drive_type, &max);
     d->status = geometry_settle(drive, retries);
     if (d->status == ST_TIMEOUT || d->status == ST_CONTROLLER ||
         d->status == ST_SEEK)
@@ -337,4 +346,80 @@ static int detect(unsigned char drive, unsigned retries, struct detected *d,
         }
     }
     return DETECT_OK;
+}
+
+/* Whether any of up to three sectors can be read: one bad sector does
+ * not make a layout absent, and three in the places a layout ends are
+ * not chance. */
+static int any_readable(unsigned char drive, unsigned retries,
+                        unsigned where[3][3], unsigned n)
+{
+    unsigned i;
+
+    for (i = 0; i < n && !changed; i++) {
+        if (probe(drive, retries, where[i][0], (unsigned char)where[i][1],
+                  (unsigned char)where[i][2]) == ST_OK)
+            return 1;
+    }
+    return 0;
+}
+
+int geometry_check(unsigned char drive, unsigned retries,
+                   const struct geometry *g, unsigned char *status)
+{
+    struct geometry max;
+    unsigned where[3][3];
+    int type = disk_drive_type(drive, &max);
+    unsigned s = g->sectors;
+    unsigned last = g->cylinders - 1;
+    unsigned i;
+    int cylinders_known = type != DRIVE_UNKNOWN || max.cylinders != 0;
+
+    *status = geometry_settle(drive, retries);
+    if (*status == ST_TIMEOUT || *status == ST_CONTROLLER ||
+        *status == ST_SEEK)
+        return CHECK_NO_DISK;
+    /* An unreadable first sector is no evidence either way. */
+
+    /* The last sector of a track, on the first three cylinders. */
+    for (i = 0; i < 3; i++) {
+        where[i][0] = i < g->cylinders ? i : 0;
+        where[i][1] = 0;
+        where[i][2] = s;
+    }
+    if (!any_readable(drive, retries, where, 3))
+        return changed ? CHECK_CHANGED : CHECK_ABSENT;
+    /* ... and no sector after it. */
+    if (s < most_sectors(type, &max) &&
+        probe(drive, retries, 0, 0, (unsigned char)(s + 1)) == ST_OK)
+        return CHECK_LARGER;
+
+    /* The second side, or none. */
+    for (i = 0; i < 3; i++) {
+        where[i][1] = 1;
+        where[i][2] = 1;
+    }
+    if (g->heads == 2) {
+        if (!any_readable(drive, retries, where, 3))
+            return changed ? CHECK_CHANGED : CHECK_ABSENT;
+    } else if (max.heads != 1 && any_readable(drive, retries, where, 1)) {
+        return CHECK_LARGER;
+    }
+
+    /* The last cylinder, and none at 79 for a 40-track layout in a
+     * drive that steps twice for one.  Only where the BIOS has said
+     * what the drive is: see geometry_detect. */
+    if (cylinders_known) {
+        for (i = 0; i < 3; i++) {
+            where[i][0] = last;
+            where[i][1] = i == 2 ? g->heads - 1u : 0;
+            where[i][2] = i == 1 && s > 1 ? 2 : 1;
+        }
+        if (last > 2 && !any_readable(drive, retries, where, 3))
+            return changed ? CHECK_CHANGED : CHECK_ABSENT;
+        if (g->cylinders <= 42 && type == DRIVE_1200K &&
+            probe(drive, retries, 79, 0, 1) == ST_OK)
+            return CHECK_LARGER;
+    }
+    return changed ? CHECK_CHANGED : CHECK_OK;
 }

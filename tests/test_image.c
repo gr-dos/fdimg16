@@ -671,9 +671,11 @@ static void test_write_safeguards(void)
     /* no disk */
     mock_reset();
     CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
-    CHECK(has(err, "not ready"));
+    CHECK(has(err, "not ready") && has(err, "Nothing was written"));
     CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
           EXIT_ERROR);
+    CHECK(has(err, "not ready") && has(err, "Nothing was written"));
+    CHECK(mock.drive[0].writes == 0);
     CHECK(has(err, "not ready"));
 
     /* no such drive, and a fixed disk, whatever else is said */
@@ -692,6 +694,151 @@ static void test_write_safeguards(void)
     free(image);
     free(blank);
     free(blank720);
+}
+
+/* Puts a blank disk of format `disk` (an index in formats[]) in drive
+ * A:, of type `type`, and writes an image of format `image` to it with
+ * --geometry naming the image's format.  Returns the exit status;
+ * *writes is the BIOS writes made. */
+static int write_as(int type, int disk, int image, unsigned long *writes)
+{
+    const struct geometry *dg = &formats[disk].geometry;
+    const struct geometry *ig = &formats[image].geometry;
+    unsigned char *d = zeros(dg);
+    unsigned char *i = patterned(ig);
+    char option[32];
+    int status;
+
+    strcpy(option, "--geometry=");
+    strcat(option, formats[image].name);
+    spit(img, i, BYTES(ig));
+    mock_insert(0, type, dg, d);
+    status = run("", "write", img, "a:", "-y", option, NULL);
+    *writes = mock.drive[0].writes;
+    if (status == EXIT_OK)
+        CHECK(memcmp(mock.drive[0].data, i, BYTES(ig)) == 0);
+    else
+        CHECK(memcmp(mock.drive[0].data, d, BYTES(dg)) == 0);
+    free(d);
+    free(i);
+    return status;
+}
+
+/* --geometry says what a disk is when that cannot be found.  It does
+ * not get a disk written that plainly is something else. */
+static void test_write_geometry(void)
+{
+    static const unsigned used[] = { 2 };
+    static const struct geometry g82 = { 82, 2, 18 };
+    unsigned char *image = patterned(G1440);
+    unsigned char *disk, *odd;
+    struct mock_drive *a = &mock.drive[0];
+    unsigned long writes;
+    int i;
+
+    mock_reset();
+
+    /* a smaller image on a larger disk: part of it would be replaced */
+    CHECK(write_as(DRIVE_1440K, 6, 4, &writes) == EXIT_ERROR);  /* 720K */
+    CHECK(has(err, "formatted for more than --geometry says"));
+    CHECK(has(err, "replace only part") && has(err, "Nothing was written"));
+    CHECK(writes == 0);
+    CHECK(write_as(DRIVE_2880K, 7, 6, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_2880K, 7, 4, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_1200K, 5, 3, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 3, 2, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 3, 1, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 3, 0, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 1, 0, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_1200K, 3, 2, &writes) == EXIT_ERROR && writes == 0);
+
+    /* a larger image on a smaller disk: it would run off the tracks */
+    CHECK(write_as(DRIVE_1440K, 4, 6, &writes) == EXIT_ERROR);
+    CHECK(has(err, "is not formatted as --geometry says"));
+    CHECK(has(err, "Nothing was written") && writes == 0);
+    CHECK(write_as(DRIVE_2880K, 6, 7, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_2880K, 4, 7, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_1200K, 3, 5, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 2, 3, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 1, 3, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 0, 3, &writes) == EXIT_ERROR && writes == 0);
+    CHECK(write_as(DRIVE_360K, 0, 1, &writes) == EXIT_ERROR && writes == 0);
+
+    /* the format the disk has, in every drive that takes it */
+    for (i = 0; i < FORMATS; i++) {
+        CHECK(write_as(drive_for(i), i, i, &writes) == EXIT_OK);
+        CHECK(writes != 0);
+    }
+    CHECK(write_as(DRIVE_1200K, 3, 3, &writes) == EXIT_OK);
+    CHECK(write_as(DRIVE_1440K, 4, 4, &writes) == EXIT_OK);
+    /* ... and in one the BIOS cannot describe, where the cylinders are
+     * --geometry's word alone */
+    CHECK(write_as(DRIVE_UNKNOWN, 3, 3, &writes) == EXIT_OK);
+    CHECK(write_as(DRIVE_UNKNOWN, 4, 4, &writes) == EXIT_OK);
+    CHECK(write_as(DRIVE_UNKNOWN, 3, 2, &writes) == EXIT_ERROR && writes == 0);
+    mock_insert(0, DRIVE_UNKNOWN, &formats[3].geometry, image);
+    spit(img, image, BYTES(&formats[3].geometry));
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=360K", NULL) ==
+          EXIT_OK);
+    CHECK(a->highest_cylinder == 39);
+
+    /* What --geometry is for.  A 1.44M disk whose boot sector says
+     * 720K: refused without it, written as 1.44M with it, and still
+     * not as 720K. */
+    disk = mkfat(&layout_1440, used, 1);
+    put16(disk + 0x13, 1440);
+    put16(disk + 0x18, 9);
+    spit(img, image, BYTES(G1440));
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(has(err, "boot sector says 720K") && a->writes == 0);
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
+          EXIT_OK);
+    CHECK(memcmp(a->data, image, BYTES(G1440)) == 0);
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    spit(img, image, BYTES(G720));
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=720K", NULL) ==
+          EXIT_ERROR);
+    CHECK(has(err, "formatted for more") && a->writes == 0);
+
+    /* a bad sector 18 on the first track, which reads as 1.2M */
+    spit(img, image, BYTES(G1440));
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    a->read_fault[17] = ST_CRC;
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(a->writes == 0);
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
+          EXIT_OK);
+    CHECK(memcmp(a->data, image, BYTES(G1440)) == 0);
+    /* ... but with that sector unreadable on every track probed, the
+     * disk is one of fewer sectors */
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    a->read_fault[17] = a->read_fault[36 + 17] = a->read_fault[72 + 17] =
+        ST_NOT_FOUND;
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
+          EXIT_ERROR);
+    CHECK(has(err, "is not formatted as --geometry says") && a->writes == 0);
+    free(disk);
+
+    /* a layout that is no standard one: only on a disk that has it */
+    odd = patterned(&g82);
+    spit(img, odd, BYTES(&g82));
+    mock_insert(0, DRIVE_1440K, G1440, image);
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=82/2/18", NULL) ==
+          EXIT_ERROR);
+    CHECK(has(err, "is not formatted as --geometry says") && a->writes == 0);
+    mock_insert(0, DRIVE_1440K, &g82, odd);
+    memset(a->data, 0, BYTES(&g82));
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=82/2/18", NULL) ==
+          EXIT_OK);
+    CHECK(memcmp(a->data, odd, BYTES(&g82)) == 0);
+    /* cylinders past 79 are not looked for: a standard image goes on */
+    spit(img, image, BYTES(G1440));
+    mock_insert(0, DRIVE_1440K, &g82, odd);
+    CHECK(run("", "write", img, "a:", "-y", "--geometry=1.44M", NULL) ==
+          EXIT_OK);
+    free(odd);
+    free(image);
 }
 
 static void test_write_failures(void)
@@ -1135,6 +1282,7 @@ int main(void)
     test_bad_cluster();
     test_image_file();
     test_write_safeguards();
+    test_write_geometry();
     test_write_failures();
     test_verify();
     test_geometry();

@@ -246,9 +246,16 @@ given:
   written in a 1.2M or 720K drive).
 - The disk in the drive must already be formatted in that format.
   FDIMG does not format; a 1.44M image is not written to a disk
-  formatted 720K. `--geometry` says the disk is in that format without
-  looking, for a formatted disk whose first sector is unreadable or
-  foreign.
+  formatted 720K. `--geometry` settles it where FDIMG cannot (a first
+  sector that is unreadable or foreign, a boot sector that is wrong, a
+  layout that is no standard one), but it is not leave to write a disk
+  that plainly has another format: before asking, FDIMG reads a few
+  sectors where the layout given ends. If the last sector of a track,
+  the second side or the last cylinder cannot be read anywhere it
+  looks, the disk lacks that layout; if a sector past the end of a
+  track, or a side or cylinder the layout does not have, can be read,
+  the disk has more than the image would replace. Either way nothing
+  is written.
 - The image file cannot be on the disk being written.
 
 Every sector of the image is written, in both modes: an image made with
@@ -304,8 +311,9 @@ only compared with what was found:
   and FDIMG does not guess which.
 - If the disk reads as no standard format, FDIMG stops.
 
-In both cases `--geometry` says what the disk is, and nothing is then
-probed or assumed. `INFO` shows what would be used.
+In both cases `--geometry` says what the disk is. `READ` and `VERIFY`
+then probe nothing; `WRITE` still refuses a disk that plainly has
+another format (see Writing). `INFO` shows what would be used.
 
 FDIMG reads no cylinder past the first unless the BIOS has said the
 drive has it. On a PC or XT, whose BIOS has no way to describe its
@@ -317,9 +325,11 @@ foreign one), or one that says 80 (a 720K drive behind `DRIVER.SYS`, or
 a boot sector that is wrong), FDIMG stops and asks for `--geometry`
 rather than believe it.
 
-`--geometry` is taken at its word: FDIMG steps the drive to every
-cylinder and reads or writes every sector it names. Giving 80
-cylinders asserts that the drive has them.
+`--geometry` is taken at its word about the drive: FDIMG steps it to
+every cylinder named and reads or writes every sector. Giving 80
+cylinders asserts that the drive has them. On a PC or XT, `WRITE`'s
+check of the disk cannot look at the cylinders for the same reason,
+and there the count is `--geometry`'s word alone.
 
 ## Limits
 

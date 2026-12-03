@@ -921,13 +921,40 @@ int cmd_write(const struct options *o)
     }
 
     /* FDIMG does not format: the disk must already be laid out as the
-     * image is.  --geometry says that it is, without looking. */
+     * image is.  --geometry says that it is, where that cannot be
+     * found; it is still refused when the disk plainly is not. */
     if (o->have_geometry) {
-        unsigned char st = geometry_settle(o->drive, o->retries);
+        unsigned char st;
+        int check = geometry_check(o->drive, o->retries, &g, &st);
 
-        if (fatal_status(st)) {
+        switch (check) {
+        case CHECK_OK:
+            break;
+        case CHECK_NO_DISK:
             not_ready(o, st);
-            out_str(stderr, "Nothing was written.\n");
+            break;
+        case CHECK_CHANGED:
+            not_ready(o, ST_CHANGED);
+            break;
+        case CHECK_ABSENT:
+            out_error("the disk in ", name, " is not formatted as --geometry "
+                      "says: it lacks sectors, a side or cylinders of that "
+                      "layout", (char *)NULL);
+            break;
+        default:
+            out_error("the disk in ", name, " is formatted for more than "
+                      "--geometry says: it has more sectors per track, "
+                      "sides or cylinders", (char *)NULL);
+            out_str(stderr, "Writing the image would replace only part of "
+                            "the disk.\n");
+            break;
+        }
+        if (check != CHECK_OK) {
+            out_str(stderr, "Nothing was written.");
+            if (check == CHECK_ABSENT || check == CHECK_LARGER)
+                out_str(stderr, "  FDIMG does not format disks: format the "
+                                "disk to match first.");
+            out_str(stderr, "\n");
             goto refuse;
         }
     } else {
