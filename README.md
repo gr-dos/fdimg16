@@ -1,1 +1,388 @@
 # fdimg16
+
+`FDIMG.EXE` reads, writes and verifies raw floppy disk images on 16-bit
+MS-DOS. It runs on the machine that has the floppy drive, with no serial
+link and no second computer, and the images it makes are the plain
+sector-by-sector files that emulators, Gotek/FlashFloppy drives and
+Linux tools use.
+
+It is built with Open Watcom and
+[libc16](https://github.com/gr-dos/libc16) from the
+[hello16](https://github.com/gr-dos/hello16) template, and is a
+small-model, real-mode 8086 executable (about 22 KB on disk and 60 KB of
+memory) for any DOS 2.0 or later, from an original PC or NEC V20 up. It
+uses BIOS INT 13h for the disk, fixed buffers of conventional memory,
+and no EMS or XMS.
+
+FDIMG is its own program under the MIT license. It is not a port of,
+and shares no code with, FreeDOS DISKCOPY or the DISKCOPY of
+[gr-dos](https://github.com/gr-dos/gr-dos).
+
+## Usage
+
+    FDIMG READ drive: image [options]
+    FDIMG WRITE image drive: [options]
+    FDIMG VERIFY drive: image [options]
+    FDIMG INFO drive: [options]
+
+The operands are in the order the data moves: from, then to. `drive:`
+is `A:` or `B:`.
+
+| Command | What it does |
+| --- | --- |
+| `READ` | copies the disk in a floppy drive to an image file |
+| `WRITE` | copies an image file to the disk in a floppy drive |
+| `VERIFY` | compares the disk in a floppy drive with an image file |
+| `INFO` | describes the disk in a floppy drive |
+
+| Option | Meaning |
+| --- | --- |
+| `--raw` | every sector of the disk (the default) |
+| `--allocated` | `READ`, `VERIFY`: skip the free clusters of a FAT12 disk; `READ` writes them as zeros |
+| `--recover` | `READ`: fill unreadable sectors, report them, and go on |
+| `--fill=HH` | the byte they are filled with, in hexadecimal (default `00`) |
+| `--retries=N` | tries after a failed read or write, 0 to 100 (default 3) |
+| `--geometry=G` | the disk's format, instead of finding it: `160K`, `180K`, `320K`, `360K`, `720K`, `1.2M`, `1.44M`, `2.88M`, or `cylinders/heads/sectors` |
+| `--verify` | `WRITE`: read back and compare what was written |
+| `-y`, `--yes` | `WRITE`: do not ask before replacing the disk |
+| `--overwrite` | `READ`: replace an image file that exists |
+| `-q`, `--quiet` | show no progress |
+| `-h`, `-?`, `/?`, `--help` | show help |
+| `--version` | show version |
+
+Commands and options are case-insensitive and options may be anywhere
+on the line. An option that does not apply to the command (`WRITE
+--allocated`, `VERIFY --recover`) is an error, not ignored.
+
+### Examples
+
+    C:\>fdimg info a:
+    Drive A:      1.44M 3.5"
+    Disk          1.44M (80 cylinders, 2 heads, 18 sectors per track)
+    Size          2880 sectors, 1474560 bytes
+    Filesystem    FAT12, 2847 clusters of 1 sector: 2807 free
+    OEM name      MSDOS5.0
+    Layout        1 reserved, 2 FATs of 9, 14 root directory sectors; media byte F0h
+    Allocated     73 sectors to read, 2807 to skip
+
+    C:\>fdimg read a: disk1.img --allocated
+    Reading A: 1.44M (80 cylinders, 2 heads, 18 sectors per track) to disk1.img
+    Allocated sectors only: FAT12, 2847 clusters of 1 sector: 2807 free
+    Reading sector 2880 of 2880 (100%)
+    Sectors read:          73
+    Sectors skipped:     2807
+    Sectors unreadable:     0
+
+    C:\>fdimg write disk1.img b: --verify
+    Everything on the disk in drive B: will be replaced with disk1.img.
+    Continue (Y/N)? y
+    Writing disk1.img to B: 1.44M (80 cylinders, 2 heads, 18 sectors per track)
+    Writing and verifying sector 2880 of 2880 (100%)
+    Sectors written:     2880
+    Sectors verified:    2880
+    Sectors different:      0
+    Sectors unreadable:     0
+
+    C:\>fdimg verify b: disk1.img
+    Comparing B: 1.44M (80 cylinders, 2 heads, 18 sectors per track) with disk1.img
+    Comparing sector 2880 of 2880 (100%)
+    Sectors compared:    2880
+    Sectors skipped:        0
+    Sectors unreadable:     0
+    Sectors different:      0
+    The disk and the image are the same.
+
+### Exit status
+
+| Status | Meaning |
+| --- | --- |
+| 0 | done, and everything asked for was read, written or the same |
+| 1 | failed: a refusal, an I/O error, or a disk that could not all be read |
+| 2 | bad command line |
+| 3 | `READ --recover` made an image in which unreadable sectors are filled |
+| 4 | `VERIFY`, or `WRITE --verify`, found the disk and the image different |
+
+## Images
+
+An image is every sector of the disk, in order from cylinder 0, head 0,
+sector 1, 512 bytes each, with no header. It is always the full size of
+the disk in both modes, `--allocated` included:
+
+| Format | Cylinders/heads/sectors | Image size |
+| --- | --- | --- |
+| 160K | 40/1/8 | 163,840 |
+| 180K | 40/1/9 | 184,320 |
+| 320K | 40/2/8 | 327,680 |
+| 360K | 40/2/9 | 368,640 |
+| 720K | 80/2/9 | 737,280 |
+| 1.2M | 80/2/15 | 1,228,800 |
+| 1.44M | 80/2/18 | 1,474,560 |
+| 2.88M | 80/2/36 | 2,949,120 |
+
+Which of these a machine can read and write is up to its drives and
+BIOS. Other layouts of 512-byte sectors (82 tracks, 10 sectors) can be
+read and written with `--geometry=82/2/10`, up to 85 cylinders, 2 heads
+and 36 sectors.
+
+## Reading
+
+### Raw mode
+
+`--raw`, the default, reads every sector and needs no filesystem: a
+disk of any system, or of none, is copied the same way.
+
+### Allocated mode
+
+`--allocated` does not read the free clusters of a FAT12 disk, which
+saves most of the time on a disk that is mostly empty. The image is
+still a whole, standard raw image: the skipped sectors are written as
+zeros. The rules are those of
+[Sprocket](https://github.com/plicease/sprocket)'s allocated-only
+imaging (its `docs/imaging.md`):
+
+- No cluster chain or directory is followed. A cluster is free only if
+  its entry is zero in **every** copy of the FAT; anything else is
+  kept. So are lost chains, clusters marked reserved, and clusters
+  marked bad (which are read like any other, and reported if they
+  cannot be).
+- Everything that is not a cluster is kept: the boot and other reserved
+  sectors, every copy of the FAT, the root directory, the sectors after
+  the last whole cluster, and the rest of a disk whose volume is
+  smaller than it.
+- The data of deleted files is in free clusters, so it is not in the
+  image. Use raw mode to keep it.
+
+Before anything is skipped, the boot sector and FATs are checked: a
+jump at the start, 512-byte sectors, a power-of-two cluster size,
+reserved sectors, one or two FATs, whole sectors of root directory
+entries, a valid media byte, a volume no larger than the disk, a data
+area inside the volume, no more clusters than FAT12 allows, a FAT large
+enough for them, and in each copy of the FAT a first entry that matches
+the media byte and a second that ends a chain. If any of this fails,
+or a sector of a FAT cannot be read, FDIMG reads nothing, says why, and
+says to use `--raw`. It never falls back by itself.
+
+`VERIFY --allocated` compares the same sectors `READ --allocated` reads
+and leaves the free clusters alone, so it is how to check an allocated
+image against its disk. A raw `VERIFY` of such an image reports the
+free clusters that are not zeros on the disk as different, which they
+are.
+
+### Unreadable sectors
+
+A read that fails is tried again after a drive reset, `--retries` times
+(3 by default): first the whole track, then sector by sector, so that
+one bad sector costs only itself. The summary counts sectors read,
+skipped and unreadable separately.
+
+Without `--recover`, `READ` stops at the first sector it cannot read,
+reports it, removes the partial image file and exits with status 1.
+FDIMG never puts anything in an image in place of a sector that it was
+asked for and could not read, unless told to:
+
+    C:\>fdimg read a: disk1.img --recover
+    Reading A: 1.44M (80 cylinders, 2 heads, 18 sectors per track) to disk1.img
+    Unreadable: sector 100 (cylinder 2, head 1, sector 11): data error (CRC) (BIOS status 10h)
+    Unreadable: sectors 200 to 205 (from cylinder 5, head 1, sector 3): address mark not found (BIOS status 02h)
+    Sectors read:        2873
+    Sectors skipped:        0
+    Sectors unreadable:     7
+    Unreadable sectors are filled with 00h in the image, which is not a whole copy of the disk.
+
+With `--recover`, each unreadable sector is filled with the `--fill`
+byte (`00` unless given), and each run of them is reported on standard
+output with its sector numbers, where it is on the disk, and the BIOS's
+status; redirect the output to keep the report. The exit status is 3,
+not 0, so a batch file can tell a recovered image from a clean one.
+With `--allocated --recover`, an unreadable sector of a FAT keeps every
+cluster it describes.
+
+A failure of the drive rather than of a sector (not ready, controller
+failure, seek failure: what an empty drive or an open door gives,
+depending on the BIOS) ends any command with status 1, `--recover` or
+not. It is not treated as 2,880 unreadable sectors.
+
+### Progress
+
+On the console, a line shows the sectors done, the total and the
+percentage. It shows 100% only when the whole command has succeeded:
+until then it stays at 99% at most, and a command that fails leaves the
+line where it stopped. Nothing of it is written when standard output is
+redirected, or with `--quiet`; the summary always is.
+
+Ctrl-C, when DOS passes it on (it looks for it while writing to the
+console, and during file I/O with `BREAK ON`), stops a command at the
+end of the track: `READ` removes its partial image, and `WRITE` says
+how much of the disk it had written.
+
+## Writing
+
+`WRITE` replaces the whole disk, so it is careful about what it is
+given:
+
+- It asks first, naming the drive and the image, and writes only on
+  `Y`. `--yes` skips the question (for batch files).
+- The drive must be `A:` or `B:` and exist. Any other drive letter is
+  refused before anything else is looked at: FDIMG has no code path
+  that writes to, or reads, a fixed disk.
+- The image must be exactly the size of a standard floppy format, or of
+  the `--geometry` given.
+- The drive must be able to take that format (a 1.44M image is not
+  written in a 1.2M or 720K drive).
+- The disk in the drive must already be formatted in that format.
+  FDIMG does not format; a 1.44M image is not written to a disk
+  formatted 720K. `--geometry` says the disk is in that format without
+  looking, for a formatted disk whose first sector is unreadable or
+  foreign.
+- The image file cannot be on the disk being written.
+
+Every sector of the image is written, in both modes: an image made with
+`--allocated` puts its zeros on the disk too. Writing only the
+allocated sectors is not supported.
+
+A write that fails is retried like a read. If it still fails, `WRITE`
+stops, reports the sectors and the BIOS's status, and says how many
+sectors of the disk had been written: the disk is then part old and
+part new. A write-protected disk is reported as such and left alone.
+
+`--verify` reads back each track after writing it and compares it with
+the image, reporting differences as `VERIFY` does. The exit status is 4
+if what was read back is different and 1 if it could not be read.
+
+## Verifying
+
+`VERIFY` reads the disk and the image and compares them sector by
+sector. It never writes. The first ten sectors that differ are
+described, the rest counted:
+
+    Different: sector 1000 (cylinder 27, head 1, sector 11): byte 17 is 4Ah on the disk, B5h in the image
+    Sectors compared:    2880
+    Sectors skipped:        0
+    Sectors unreadable:     0
+    Sectors different:      1
+    The disk and the image are different.
+
+An image that is not the disk's size is not compared at all (status 1).
+Sectors of the disk that cannot be read are reported and counted; the
+disk was then not all compared, and the status is 1 even if nothing
+that was compared differs.
+
+## How the format of a disk is found
+
+The BIOS says what kind of drive it is, not what disk is in it, so
+FDIMG reads the disk to find out: the last sector of the first track
+for each number of sectors per track the drive can have (36, 18, 15, 9,
+8), then the second side, and in a 1.2M drive with a 9- or 8-sector
+disk, cylinder 79, to tell an 80-track disk from a 40-track one. The
+result must be one of the standard formats above.
+
+The boot sector's own numbers are not used to decide, because a boot
+sector can be damaged, foreign, or copied from another disk. They are
+only compared with what was found:
+
+- If the boot sector names a different standard format, FDIMG stops
+  and reports both. Either a bad sector fooled the probe (a 1.44M disk
+  whose sector 18 is bad reads as 1.2M) or the boot sector is wrong,
+  and FDIMG does not guess which.
+- If the disk reads as no standard format, FDIMG stops.
+
+In both cases `--geometry` says what the disk is, and nothing is then
+probed or assumed. `INFO` shows what would be used.
+
+One exception: on a PC or XT, whose BIOS has no way to describe its
+drives, FDIMG takes a 9-sector, two-sided disk to have 40 cylinders,
+since stepping a 40-track drive to cylinder 79 to find out is not safe.
+If the boot sector says such a disk is 720K (an 80-track drive behind
+`DRIVER.SYS`), the 80 cylinders are taken from it, and `INFO` says so.
+
+## Limits
+
+- Floppy drives `A:` and `B:` only. Fixed disks and partitions are out
+  of scope.
+- 512-byte sectors, and FAT12 for `--allocated`.
+- FDIMG does not format disks.
+- The image file needs a drive with room for the whole image, which is
+  checked before the disk is read. With one floppy drive, `A:` and `B:`
+  are the same drive, so the image must be on a hard disk or RAM disk.
+
+## Building
+
+Everything is built and tested on a Linux host, driven by GNU make, as
+in [hello16](https://github.com/gr-dos/hello16):
+
+    make                 # builds fdimg.exe
+    make test            # host unit tests, then DOS tests under DOSBox-X
+    make test-sanitize   # host unit tests under ASan and UBSan
+    make test-grdos      # DOS tests on GR-DOS, booted in QEMU
+    make clean
+
+`make` runs `scripts/fetch-libc16`, which downloads the libc16 release
+pinned in that script, checks its SHA-256 and unpacks it into
+`build/libc16`; the release's `tools/fetch-watcom` then fetches the Open
+Watcom snapshot libc16 was built with. This needs `curl`, `unzip`,
+`sha256sum` and `xz`. To build against a libc16 checkout instead:
+
+    make LIBC16_ROOT=../libc16
+
+The build is reproducible: the same sources and toolchain give the same
+`fdimg.exe`, which CI checks.
+
+## Tests
+
+There are three layers, because no single one can show everything:
+
+- **Host unit tests** (`make unit`, part of `make test`). Everything
+  except `src/biosdisk.c` is compiled for the host and run against
+  `tests/mockdisk.c`, pretend drives that behave as a BIOS does and
+  fail to order. `tests/test_fat.c` checks boot-sector validation and
+  the allocation plan; `tests/test_geom.c` the formats and the probe,
+  for every format in every drive type; `tests/test_image.c` runs whole
+  command lines and checks the exit status, the output, the image file
+  and the disk: round trips of every format, allocated mode sector by
+  sector, corrupt metadata, unreadable sectors with and without
+  `--recover`, retries, write failures, write protection, verification
+  mismatches, geometry mismatches and every safeguard.
+- **DOSBox-X** (`make dostest`, part of `make test`; needs `dosbox-x`
+  and `mtools`). The real `FDIMG.EXE` on floppy images mounted as `A:`
+  and `B:`, for all eight formats, with the results compared on the
+  host with the images and with what mtools says is allocated.
+  `make dostest DOSBOX=$PWD/tests/dosbox-8086` runs it on an emulated
+  8086, where a later CPU's instruction is an illegal opcode.
+- **GR-DOS in QEMU** (`make test-grdos`; needs `qemu-system-i386`,
+  `mtools`, `dosfstools` and `curl`). MS-DOS 4.00's kernel and a PC
+  BIOS driving an emulated floppy controller, for the 360K, 720K, 1.2M,
+  1.44M and 2.88M formats: a 720K disk in a 1.44M drive and a 360K disk
+  in a 1.2M drive are found by reads that really fail, a 1.44M image is
+  refused for a 720K disk, a write-protected disk refuses writes, and
+  an empty drive fails without hanging `--recover`.
+
+Neither emulator can produce a bad sector (DOSBox-X's BIOS never fails
+a read, and QEMU's controller ignores read errors), so unreadable
+sectors, retries and `--recover` are tested only in the host unit
+tests. Emulators also have no marginal disks, worn drives or PC/XT
+BIOS: FDIMG has not yet been run on physical machines.
+
+## Releases
+
+`VERSION` holds the version, MS-DOS style (`0.01`, `0.02`, ...), which
+is compiled in and printed by `--version`. `main` only changes by
+merging a pull request, and `.github/workflows/release.yml` tags and
+publishes a release with `fdimg.exe`, its SHA-256 and `FDIMG.txt` when
+a merge changes `VERSION`.
+
+## Files
+
+- `src/main.c`: the command line
+- `src/image.c`: the `READ`, `WRITE`, `VERIFY` and `INFO` commands
+- `src/geom.c`: floppy formats, and finding the format of a disk
+- `src/fat.c`: FAT12 boot sectors and the allocated-only plan
+- `src/biosdisk.c`: INT 13h and the DOS calls, the only code that
+  touches the machine (`src/disk.h` is its interface)
+- `src/out.c`: writing text and numbers
+- `help/FDIMG.txt`: the `HELP FDIMG` topic for GR-DOS
+- `tests/`: the tests described above
+- `scripts/fetch-libc16`: fetch the pinned libc16
+
+## License
+
+MIT. See `LICENSE`.

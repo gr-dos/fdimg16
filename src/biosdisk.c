@@ -1,0 +1,121 @@
+/*
+ * biosdisk.c - BIOS floppy drives (INT 13h) and the DOS calls of disk.h
+ *
+ * INT 13h fails with status 09h when a transfer would cross a 64 KB
+ * physical boundary, and where DOS loads the program decides where
+ * those fall.  The transfer buffer is therefore twice CHUNK_BYTES: if a
+ * boundary falls in its first half, the CHUNK_BYTES from the boundary
+ * on fit in the rest, and otherwise the first half has none.
+ */
+
+#include <dos.h>
+
+#include "disk.h"
+
+static unsigned char transfer[2 * CHUNK_BYTES];
+
+unsigned char *disk_buffer(void)
+{
+    struct SREGS s;
+    unsigned long start;
+    unsigned to_boundary;
+
+    segread(&s);
+    start = ((unsigned long)s.ds << 4) + (unsigned)transfer;
+    /* bytes from the buffer's start to the next 64 KB boundary */
+    to_boundary = (unsigned)(0x10000UL - (start & 0xFFFFUL));
+    if (to_boundary == 0 || to_boundary >= CHUNK_BYTES)
+        return transfer;
+    return transfer + to_boundary;
+}
+
+int disk_floppies(void)
+{
+    union REGS r;
+
+    int86(0x11, &r, &r);
+    return (r.x.ax & 1) ? (int)((r.x.ax >> 6) & 3) + 1 : 0;
+}
+
+int disk_drive_type(unsigned char drive, struct geometry *max)
+{
+    union REGS r;
+    struct SREGS s;
+
+    max->cylinders = 0;
+    max->heads = 0;
+    max->sectors = 0;
+
+    segread(&s);
+    r.x.ax = 0x0800;
+    r.x.bx = 0;
+    r.x.cx = 0;
+    r.x.dx = drive;
+    r.x.di = 0;
+    int86x(0x13, &r, &r, &s);
+    if (r.x.cflag || (r.h.cl & 0x3F) == 0)
+        return DRIVE_UNKNOWN;
+
+    max->cylinders = (r.h.ch | ((unsigned)(r.h.cl & 0xC0) << 2)) + 1;
+    max->heads = (unsigned char)(r.h.dh + 1);
+    max->sectors = (unsigned char)(r.h.cl & 0x3F);
+
+    if (r.h.bl >= DRIVE_360K && r.h.bl <= 6)
+        return r.h.bl == 6 ? DRIVE_2880K : r.h.bl;
+    /* No type in BL: go by the sectors per track. */
+    switch (max->sectors) {
+    case 36: return DRIVE_2880K;
+    case 18: return DRIVE_1440K;
+    case 15: return DRIVE_1200K;
+    case 9:  return max->cylinders > 40 ? DRIVE_720K : DRIVE_360K;
+    }
+    return DRIVE_UNKNOWN;
+}
+
+void disk_reset(unsigned char drive)
+{
+    union REGS r;
+
+    r.x.ax = 0;
+    r.x.dx = drive;
+    int86(0x13, &r, &r);
+}
+
+unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
+                      unsigned char head, unsigned char sector,
+                      unsigned char count, unsigned char *buf)
+{
+    union REGS r;
+    struct SREGS s;
+
+    segread(&s);
+    s.es = s.ds;
+    r.h.ah = op;
+    r.h.al = count;
+    r.x.bx = (unsigned)buf;
+    r.h.ch = (unsigned char)cylinder;
+    r.h.cl = (unsigned char)(sector | ((cylinder >> 2) & 0xC0));
+    r.h.dh = head;
+    r.h.dl = drive;
+    int86x(0x13, &r, &r, &s);
+    return r.x.cflag ? r.h.ah : ST_OK;
+}
+
+int sys_current_drive(void)
+{
+    return bdos(0x19, 0, 0) & 0xFF;
+}
+
+unsigned long sys_disk_free(int drive)
+{
+    union REGS r;
+
+    r.h.ah = 0x36;
+    r.h.dl = (unsigned char)(drive + 1);
+    intdos(&r, &r);
+    if (r.x.ax == 0xFFFF)
+        return 0xFFFFFFFFUL;
+    /* sectors per cluster * free clusters * bytes per sector; a drive
+     * of 4 GB or more free does not happen where this runs */
+    return (unsigned long)r.x.ax * r.x.bx * r.x.cx;
+}

@@ -1,0 +1,76 @@
+Topic: FDIMG
+Summary: Reads, writes and verifies raw floppy disk images
+Origin: fdimg16
+Group: command
+Files: FDIMG.EXE
+
+Syntax
+  FDIMG READ drive: image [options]
+  FDIMG WRITE image drive: [options]
+  FDIMG VERIFY drive: image [options]
+  FDIMG INFO drive: [options]
+
+  READ         Copies the disk in a floppy drive to an image file.
+  WRITE        Copies an image file to the disk in a floppy drive.
+  VERIFY       Compares the disk in a floppy drive with an image file.
+  INFO         Describes the disk in a floppy drive.
+  drive:       A: or B:.
+  image        The image file: every sector of the disk, in order.
+  --raw        Reads every sector. The default.
+  --allocated  READ, VERIFY: skips the free clusters of a FAT12 disk.
+               READ writes them as zeros, so the image is still whole.
+  --recover    READ: fills the sectors that cannot be read, reports
+               them, and goes on. Without it, READ stops at the first.
+  --fill=HH    The byte they are filled with, in hexadecimal. 00 if
+               left out.
+  --retries=N  Tries again N times when a read or write fails. 3 if
+               left out.
+  --geometry=G The disk's format, instead of finding it: 160K, 180K,
+               320K, 360K, 720K, 1.2M, 1.44M, 2.88M, or
+               cylinders/heads/sectors, such as 80/2/18.
+  --verify     WRITE: reads back and compares each track written.
+  --yes        WRITE: does not ask before replacing the disk. Also -y.
+  --overwrite  READ: replaces an image file that exists.
+  --quiet      Shows no progress. Also -q.
+  --help       Shows the usage. --version shows the version.
+
+Examples
+  FDIMG READ A: C:\IMAGES\DISK1.IMG
+    Copies the disk in A: to DISK1.IMG.
+  FDIMG READ A: DISK1.IMG --ALLOCATED
+    The same, without reading the disk's free space.
+  FDIMG READ A: DISK1.IMG --RECOVER
+    Copies a damaged disk, listing the sectors that could not be read.
+  FDIMG WRITE DISK1.IMG A: --VERIFY
+    Copies DISK1.IMG to the formatted disk in A:, and checks it.
+  FDIMG VERIFY A: DISK1.IMG
+    Says whether the disk in A: and DISK1.IMG are the same.
+  FDIMG INFO B:
+    Shows the format and filesystem of the disk in B:.
+
+Exit status
+  0 when done; 1 when it failed, or a disk could not all be read; 2 for
+  a bad command line; 3 when READ --RECOVER made an image with filled
+  sectors; 4 when VERIFY, or WRITE --VERIFY, found differences.
+
+Notes
+  An image is the disk's sectors and nothing else, the same file that
+  emulators, Gotek drives and other imaging tools use. It is always the
+  full size of the disk: 1,474,560 bytes for a 1.44M one.
+
+  WRITE replaces everything on the disk, and asks first. It does not
+  format: the disk must already be formatted as the image is, and FDIMG
+  refuses if it is not, or if the image is not the size of a floppy.
+  Every sector of the image is written, including the zeros that
+  --ALLOCATED put in it.
+
+  --ALLOCATED keeps the boot sector, both FATs, the root directory and
+  every cluster that is not free, deleted files excepted. It checks the
+  boot sector and FATs first, and if they cannot be relied on reads
+  nothing and says to use --RAW, which needs no filesystem at all.
+
+  FDIMG finds a disk's format by reading it. When the boot sector says
+  another format, or the disk is not a standard one, it stops and asks
+  for --GEOMETRY rather than guess. The image file cannot be on the
+  disk being imaged, and with one floppy drive it cannot be on A: or B:.
+  FDIMG never reads or writes a fixed disk.
