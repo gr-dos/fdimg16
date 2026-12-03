@@ -9,6 +9,7 @@
  */
 
 #include <dos.h>
+#include <string.h>
 
 #include "disk.h"
 
@@ -123,6 +124,65 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
 int sys_current_drive(void)
 {
     return bdos(0x19, 0, 0) & 0xFF;
+}
+
+/* INT 21h function 60h: the path as DOS would use it, with the drive
+ * and directory it is really on.  `out` is 128 bytes.  Returns 0 if DOS
+ * would not say. */
+static int truename(const char *path, char *out)
+{
+    union REGS r;
+    struct SREGS s;
+
+    segread(&s);
+    s.es = s.ds;
+    r.h.ah = 0x60;
+    r.x.si = (unsigned)path;
+    r.x.di = (unsigned)out;
+    out[0] = '\0';
+    intdosx(&r, &r, &s);
+    return !r.x.cflag && out[0] != '\0';
+}
+
+int sys_path_drive(const char *path)
+{
+    static char full[128];
+    static char dir[132];
+    union REGS r;
+    unsigned n;
+    char c;
+
+    r.x.ax = 0x3000;
+    intdos(&r, &r);
+    if (r.h.al < 3) {
+        if (path[0] != '\0' && path[1] == ':')
+            return (path[0] | 0x20) - 'a';
+        return sys_current_drive();
+    }
+
+    if (!truename(path, full)) {
+        /* The directory the file would be made in: the path up to its
+         * last \, / or :, or the current directory. */
+        n = strlen(path);
+        if (n >= 128)
+            return PATH_UNKNOWN;
+        while (n > 0 && path[n - 1] != '\\' && path[n - 1] != '/' &&
+               path[n - 1] != ':')
+            n--;
+        memcpy(dir, path, n);
+        /* "C:\DIR\" is not a name to DOS, "C:\DIR\." is; so are "C:."
+         * and "." */
+        dir[n] = '.';
+        dir[n + 1] = '\0';
+        if (!truename(dir, full))
+            return PATH_UNKNOWN;
+    }
+    if (full[0] == '\\' && full[1] == '\\')
+        return PATH_REMOTE;
+    c = (char)(full[0] | 0x20);
+    if (full[1] != ':' || c < 'a' || c > 'z')
+        return PATH_UNKNOWN;
+    return c - 'a';
 }
 
 unsigned long sys_disk_free(int drive)

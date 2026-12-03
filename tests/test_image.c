@@ -580,6 +580,78 @@ static void test_image_file(void)
     CHECK(has(err, "cannot be on the disk"));
     mock.current_drive = 2;
 
+    /* Other names for the floppy.  E: is A: (SUBST E: A:\, or ASSIGN
+     * E=A): refused before a sector is read or written, for an image
+     * that exists and for one that does not. */
+    mock.alias[4] = 1;
+    mock.drive[0].reads = 0;
+    CHECK(run("", "read", "a:", "e:disk.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(run("", "read", "a:", "E:\\SUB\\DISK.IMG", "--overwrite", NULL) ==
+          EXIT_ERROR);
+    CHECK(run("", "write", "e:disk.img", "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(run("", "verify", "a:", "e:disk.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(mock.drive[0].reads == 0 && mock.drive[0].writes == 0);
+    /* it is the other floppy's disk that is imaged: allowed, unless
+     * there is only one drive */
+    mock_insert(1, DRIVE_1440K, G1440, disk);
+    CHECK(run("", "verify", "b:", "e:disk.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot open"));
+    mock.floppies = 1;
+    mock.alias[4] = 2;
+    CHECK(run("", "verify", "a:", "e:disk.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "the same drive"));
+    mock.alias[4] = 1;
+    mock.floppies = 2;
+    /* the current drive is such a name */
+    mock.current_drive = 4;
+    CHECK(run("", "read", "a:", "disk.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    mock.current_drive = 2;
+    /* and A: itself may be somewhere else (ASSIGN A=C) */
+    mock.alias[0] = 3;
+    CHECK(run("", "verify", "a:", "a:nosuch.img", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot open"));
+    mock.alias[0] = mock.alias[4] = 0;
+
+    /* A directory that is the floppy (JOIN A: C:\FLOPPY): the image
+     * that is there is not opened, truncated or removed. */
+    mock.joined = "fdimg";
+    mock.joined_to = 0;
+    CHECK(strstr(img, mock.joined) != NULL);
+    spit(img, old, sizeof old);
+    mock.drive[0].reads = 0;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(file_is(img, old, sizeof old));
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(run("", "verify", "a:", img, NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot be on the disk"));
+    CHECK(file_is(img, old, sizeof old));
+    CHECK(mock.drive[0].reads == 0 && mock.drive[0].writes == 0);
+    mock.joined = NULL;
+
+    /* DOS will not say where a path is: refused, since it may be A: */
+    mock.truename_fails = 1;
+    CHECK(run("", "read", "a:", img, "--overwrite", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot tell which drive"));
+    CHECK(file_is(img, old, sizeof old));
+    CHECK(run("", "write", img, "a:", "-y", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot tell which drive"));
+    CHECK(run("", "verify", "a:", img, NULL) == EXIT_ERROR);
+    CHECK(mock.drive[0].reads == 0 && mock.drive[0].writes == 0);
+    mock.truename_fails = 0;
+    /* a network path is no floppy */
+    CHECK(run("", "verify", "a:", "\\\\server\\share\\x.img", NULL) ==
+          EXIT_ERROR);
+    CHECK(has(err, "cannot open"));
+    mock_insert(0, DRIVE_1440K, G1440, disk);
+    remove(img);
+    spit(img, old, sizeof old);
+
     /* no room for it */
     remove(img);
     mock.free_bytes = 1474559UL;

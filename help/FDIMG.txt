@@ -72,5 +72,6 @@ Notes
   FDIMG finds a disk's format by reading it. When the boot sector says
   another format, or the disk is not a standard one, it stops and asks
   for --GEOMETRY rather than guess. The image file cannot be on the
-  disk being imaged, and with one floppy drive it cannot be on A: or B:.
+  disk being imaged, under its own letter or one given it by SUBST,
+  JOIN or ASSIGN, and with one floppy drive it cannot be on A: or B:.
   FDIMG never reads or writes a fixed disk.

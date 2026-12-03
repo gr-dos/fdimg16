@@ -340,6 +340,19 @@ and there the count is `--geometry`'s word alone.
 - The image file needs a drive with room for the whole image, which is
   checked before the disk is read. With one floppy drive, `A:` and `B:`
   are the same drive, so the image must be on a hard disk or RAM disk.
+- The image file cannot be on the disk being imaged, under any name:
+  FDIMG asks DOS where the path really is (INT 21h function 60h,
+  `TRUENAME`), so a drive made with `SUBST` or `ASSIGN`, or a directory
+  made with `JOIN`, that is the floppy is refused like the floppy's own
+  letter, before the image is opened or created and before any sector
+  is read or written. For an image that does not exist yet, DOS is
+  asked about the directory it would be made in. If DOS gives no
+  answer, FDIMG refuses rather than assume the image is elsewhere.
+  Two things are not seen: before DOS 3.0 there is no such function
+  (nor `SUBST` or `JOIN`), and only the path's drive letter is
+  compared, so an `ASSIGN` there goes unnoticed; and a second drive
+  letter given to a floppy drive by `DRIVER.SYS` is a drive of its own
+  to DOS, which names no other.
 
 ## Building
 

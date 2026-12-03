@@ -362,11 +362,19 @@ static int image_drive(const char *path)
 }
 
 /* The image must not be on the disk being read or written, and with one
- * floppy drive DOS makes B: the same drive as A:. */
+ * floppy drive DOS makes B: the same drive as A:.  Which drive the
+ * image is on is DOS's to say, not the path's letter: SUBST, JOIN and
+ * ASSIGN give a floppy other names.  If DOS does not say, the command
+ * is refused: it is not known that the image is somewhere else. */
 static int check_image_drive(const struct options *o)
 {
-    int d = image_drive(o->image);
+    int d = sys_path_drive(o->image);
 
+    if (d == PATH_UNKNOWN) {
+        out_error("cannot tell which drive ", o->image, " is on, and so "
+                  "whether it is the disk being imaged", (char *)NULL);
+        return 0;
+    }
     if (d == o->drive) {
         out_error("the image file cannot be on the disk in the drive "
                   "being imaged", (char *)NULL);

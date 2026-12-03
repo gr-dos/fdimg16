@@ -68,6 +68,17 @@ unsigned char *disk_buffer(void);
 /* DOS's current drive, 0 for A:. */
 int sys_current_drive(void);
 
+/* The drive a path is really on (0 for A:), through SUBST, JOIN and
+ * ASSIGN: DOS's own answer (INT 21h function 60h, TRUENAME), asked of
+ * the path, or of its directory if DOS will not answer for a file that
+ * does not exist yet.  PATH_REMOTE for a network path, which is no
+ * drive of this machine; PATH_UNKNOWN if DOS gave no answer.  Before
+ * DOS 3.0 there is no such function, nor SUBST or JOIN: the answer is
+ * then the drive letter the path has, or the current drive. */
+#define PATH_REMOTE  100
+#define PATH_UNKNOWN (-1)
+int sys_path_drive(const char *path);
+
 /* Bytes free on a DOS drive (0 for A:); 0xFFFFFFFF if DOS cannot say. */
 unsigned long sys_disk_free(int drive);
 

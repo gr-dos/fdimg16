@@ -362,6 +362,85 @@ rc 1 1
 rc 2 1
 check "$s: the disk was not written" cmp -s $s/b.img src.img
 
+# Other names for the floppy: SUBST, JOIN and ASSIGN.  The image is
+# refused wherever DOS says the path is really on the disk in B:, and
+# nothing is created on, or written to, that disk.  (What FDIMG says is
+# on standard error, which COMMAND.COM cannot redirect: the exit status
+# and the untouched disk are what is checked here.)  With C: assigned to
+# B: nothing may be redirected to C:, so that step's results go to A:.
+s=galias
+mkdir $s
+mkdisk src.img 1440
+mcopy -i src.img two.dat ::OLD.IMG || exit 2
+cp src.img $s/b.img
+cp hd0.img $s/hd.img
+cat > $s/steps.txt <<'EOS'
+subst e: b:\
+dir e:\old.img >c:\o1.txt
+fdimg read b: e:\new.img >c:\o2.txt
+call rc 2
+fdimg read b: e:new.img --overwrite >c:\o3.txt
+call rc 3
+fdimg read b: e:\old.img --overwrite >c:\o4.txt
+call rc 4
+fdimg verify b: e:\old.img >c:\o5.txt
+call rc 5
+fdimg write e:\old.img b: --yes >c:\o6.txt
+call rc 6
+e:
+fdimg read b: rel.img >c:\o7.txt
+call rc 7
+a:
+subst e: /d
+subst e: c:\
+fdimg read b: e:\viac.img >c:\o8.txt
+call rc 8
+subst e: /d
+join b: c:\flop
+dir c:\flop\old.img >c:\o9.txt
+fdimg read b: c:\flop\new.img >c:\o10.txt
+call rc 10
+fdimg verify b: c:\flop\old.img >c:\o11.txt
+call rc 11
+join b: /d
+assign c=b
+dir c:old.img >a:\o12.txt
+fdimg read b: c:\new.img >a:\o13.txt
+if errorlevel 2 goto a2
+if errorlevel 1 goto a1
+echo rc0 >a:\r13.txt
+goto a9
+:a1
+echo rc1 >a:\r13.txt
+goto a9
+:a2
+echo rc2 >a:\r13.txt
+:a9
+assign
+copy a:\o12.txt c:\ >nul
+copy a:\r13.txt c:\ >nul
+fdimg read b: c:\plain.img >c:\o14.txt
+call rc 14
+EOS
+boot $s -drive "file=$s/b.img,if=floppy,index=1,format=raw"
+check "$s: SUBST E: is B:" grep -qi 'OLD *IMG' $s/O1.TXT
+rc 2 1
+rc 3 1
+rc 4 1
+rc 5 1
+rc 6 1
+rc 7 1
+rc 8 0
+check "$s step 8: through SUBST to C: is allowed" cmp -s $s/VIAC.IMG src.img
+check "$s: JOIN puts B: in C:\\FLOP" grep -qi 'OLD *IMG' $s/O9.TXT
+rc 10 1
+rc 11 1
+check "$s: ASSIGN C=B" grep -qi 'OLD *IMG' $s/O12.TXT
+rc 13 1
+rc 14 0
+check "$s step 14: read without another name" cmp -s $s/PLAIN.IMG src.img
+check "$s: nothing was made on, or written to, the disk" cmp -s $s/b.img src.img
+
 s=gprot
 mkdir $s
 mkdisk src.img 1440

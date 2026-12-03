@@ -48,6 +48,14 @@ struct mock {
     int floppies;
     struct mock_drive drive[MOCK_DRIVES];
     int current_drive;          /* DOS's, 2 for C: */
+    /* What DOS says of paths: alias[d] - 1 is the drive that drive d
+     * (0 for A:) really is, where it is not 0; a path with `joined` in
+     * it (if not null) is on drive joined_to; and with truename_fails
+     * DOS says nothing of any path. */
+    int alias[26];
+    const char *joined;
+    int joined_to;
+    int truename_fails;
     unsigned long free_bytes;   /* on every DOS drive */
 };
 

@@ -173,6 +173,23 @@ int sys_current_drive(void)
     return mock.current_drive;
 }
 
+int sys_path_drive(const char *path)
+{
+    int d = mock.current_drive;
+
+    if (mock.truename_fails)
+        return PATH_UNKNOWN;
+    if (path[0] == '\\' && path[1] == '\\')
+        return PATH_REMOTE;
+    if (mock.joined != NULL && strstr(path, mock.joined) != NULL)
+        return mock.joined_to;
+    if (path[0] != '\0' && path[1] == ':')
+        d = (path[0] | 0x20) - 'a';
+    if (d >= 0 && d < 26 && mock.alias[d] != 0)
+        return mock.alias[d] - 1;
+    return d;
+}
+
 unsigned long sys_disk_free(int drive)
 {
     (void)drive;
