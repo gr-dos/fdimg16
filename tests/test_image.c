@@ -1631,7 +1631,6 @@ static void test_usage(void)
     USAGE("verify", img, "a:");
     USAGE("info");
     USAGE("info", "a:", img);
-    USAGE("info", "a");
     USAGE("read", "a:", "b:");          /* a drive is not an image */
     USAGE("read", "a:", img, "--bogus");
     USAGE("read", "a:", img, "-x");
@@ -1657,6 +1656,9 @@ static void test_usage(void)
     USAGE("info", "a:", "--allocated");
     USAGE("info", "a:", "--raw");
 #undef USAGE
+    /* not a drive: an image file, which is not there */
+    CHECK(run("", "info", "a", NULL) == EXIT_ERROR);
+    CHECK(has(err, "cannot open a"));
     CHECK(!exists(img));
     CHECK(mock.drive[0].reads == 0 && mock.drive[0].writes == 0);
 

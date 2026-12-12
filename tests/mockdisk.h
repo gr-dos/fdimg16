@@ -63,6 +63,9 @@ struct mock {
     const char *joined;
     int joined_to;
     int truename_fails;
+    /* Calls on the floppy drives (every disk_* function but
+     * disk_buffer), which the commands on image files never make. */
+    unsigned long bios_calls;
     unsigned long free_bytes;   /* on every DOS drive */
 };
 

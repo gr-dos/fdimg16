@@ -31,13 +31,17 @@
 #include "disk.h"
 #include "fat.h"
 #include "file.h"
+#include "fsimg.h"
 #include "geom.h"
 #include "out.h"
+#include "outfile.h"
 
 struct stats fdimg_stats;
 
-static unsigned char filebuf[CHUNK_BYTES];
-static unsigned char fatbuf[FAT12_MAX_SECTORS * SECTOR];
+/* Shared with the commands on image files (fsimg.c, extract.c), which
+ * never run with these. */
+unsigned char filebuf[CHUNK_BYTES];
+unsigned char fatbuf[FAT12_MAX_SECTORS * SECTOR];
 static struct plan plan;
 
 /* Differences VERIFY describes before it only counts them. */
@@ -562,21 +566,46 @@ static const char *make_plan(const struct options *o,
     return NULL;
 }
 
-static void out_plan(FILE *fp)
+static void out_plan(FILE *fp, const struct plan *p)
 {
     out_str(fp, "FAT12, ");
-    out_num(fp, plan.clusters);
+    out_num(fp, p->clusters);
     out_str(fp, " clusters of ");
-    out_num(fp, plan.bpb.spc);
-    out_str(fp, plan.bpb.spc == 1 ? " sector: " : " sectors: ");
-    out_num(fp, plan.free_clusters);
+    out_num(fp, p->bpb.spc);
+    out_str(fp, p->bpb.spc == 1 ? " sector: " : " sectors: ");
+    out_num(fp, p->free_clusters);
     out_str(fp, " free");
-    if (plan.bad_clusters != 0) {
+    if (p->bad_clusters != 0) {
         out_str(fp, ", ");
-        out_num(fp, plan.bad_clusters);
+        out_num(fp, p->bad_clusters);
         out_str(fp, " marked bad");
     }
     fputc('\n', fp);
+}
+
+static void out_oem(FILE *fp, const unsigned char *oem)
+{
+    int i;
+
+    out_str(fp, "OEM name      ");
+    for (i = 0; i < 8; i++)
+        fputc(oem[i] >= 0x20 && oem[i] < 0x7F ? oem[i] : '.', fp);
+    fputc('\n', fp);
+}
+
+static void out_layout(FILE *fp, const struct bpb *b)
+{
+    out_str(fp, "Layout        ");
+    out_num(fp, b->reserved);
+    out_str(fp, " reserved, ");
+    out_num(fp, b->fats);
+    out_str(fp, b->fats == 1 ? " FAT of " : " FATs of ");
+    out_num(fp, b->fat_sectors);
+    out_str(fp, ", ");
+    out_num(fp, b->root_sectors);
+    out_str(fp, " root directory sectors; media byte ");
+    out_hex2(fp, b->media);
+    out_str(fp, "h\n");
 }
 
 static void out_count(const char *what, unsigned n)
@@ -598,115 +627,7 @@ static int was_interrupted(void)
 /* ------------------------------------------------------------------ */
 /* READ */
 
-/* ------------------------------------------------------------------
- * READ's image file
- *
- * An image is written to a temporary file in the directory it is to
- * be in (~FDInnn.$$$), and only when that is whole, closed and of the
- * right length is it given the image's name.  An image that is
- * already there (--overwrite) is not touched until then: it is renamed
- * aside to another ~FDInnn.$$$, the new one is renamed into place, and
- * the old one is deleted last.  If a step fails the ones before it
- * are undone, and a file that cannot be removed or renamed back stays
- * under its ~FDInnn.$$$ name, which the user is told.  The temporary
- * file is created as a new file, so one kept from an earlier failure
- * is never written over.  (GR-Tree and GR-DOS's MOVE replace a file
- * the same way.)
- */
-
-#define SCRATCH_NAMES 1000
-#define PATH_BYTES 144          /* a command line's 127, and a name */
-
-/* The nth name ~FDInnn.$$$ in the directory of the path. */
-static void scratch_at(const char *path, char *out, unsigned n)
-{
-    unsigned dir = strlen(path);
-
-    while (dir > 0 && path[dir - 1] != '\\' && path[dir - 1] != '/' &&
-           path[dir - 1] != ':')
-        dir--;
-    memcpy(out, path, dir);
-    strcpy(out + dir, "~FDI000.$$$");
-    out[dir + 4] = (char)('0' + n / 100);
-    out[dir + 5] = (char)('0' + n / 10 % 10);
-    out[dir + 6] = (char)('0' + n % 10);
-}
-
-/* Removes a file this command made. */
-static void discard(const char *path)
-{
-    if (file_remove(path) != 0 && file_exists(path)) {
-        out_str(stderr, "This file could not be removed and is left on "
-                        "the disk: ");
-        out_str(stderr, path);
-        fputc('\n', stderr);
-    }
-}
-
-/* Gives the finished temporary file the image's name.  Returns 1, or 0
- * after reporting why not; the image that was there, if any, is then
- * as it was, or the user has been told what it is called now. */
-static int publish(const struct options *o, const char *temp)
-{
-    static char aside[PATH_BYTES];
-    unsigned i;
-    int e;
-
-    aside[0] = '\0';
-    if (file_exists(o->image)) {
-        if (!o->overwrite) {
-            /* made by something else since FDIMG looked */
-            out_error(o->image, " exists; give --overwrite to replace it",
-                      (char *)NULL);
-            discard(temp);
-            return 0;
-        }
-        for (i = 0; i < SCRATCH_NAMES; i++) {
-            scratch_at(o->image, aside, i);
-            if (file_exists(aside))
-                continue;
-            if (file_rename(o->image, aside) == 0)
-                break;
-            if (!file_exists(aside))
-                i = SCRATCH_NAMES;      /* not for the name being taken */
-        }
-        if (i >= SCRATCH_NAMES) {
-            out_error("cannot replace ", o->image, ": the existing file "
-                      "cannot be renamed aside", (char *)NULL);
-            out_str(stderr, "It is unchanged.\n");
-            discard(temp);
-            return 0;
-        }
-    }
-    /* Never onto a file: file_rename fails if one has the name now. */
-    if (file_rename(temp, o->image) != 0) {
-        e = errno;
-        out_error("cannot name the image ", o->image, ": ", strerror(e),
-                  (char *)NULL);
-        if (aside[0] == '\0') {
-            discard(temp);
-        } else if (file_rename(aside, o->image) == 0) {
-            out_str(stderr, "The existing image is unchanged.\n");
-            discard(temp);
-        } else {
-            /* both are whole, under other names: keep both */
-            out_str(stderr, "The existing image could not be put back.  "
-                            "It is kept as: ");
-            out_str(stderr, aside);
-            out_str(stderr, "\nThe new image is kept as: ");
-            out_str(stderr, temp);
-            fputc('\n', stderr);
-        }
-        return 0;
-    }
-    if (aside[0] != '\0' && file_remove(aside) != 0 && file_exists(aside)) {
-        out_str(stderr, "fdimg: the image was replaced, but the old one "
-                        "could not be removed and is kept as: ");
-        out_str(stderr, aside);
-        fputc('\n', stderr);
-    }
-    return 1;
-}
+/* READ's image file is made as outfile.h says. */
 
 int cmd_read(const struct options *o)
 {
@@ -725,11 +646,11 @@ int cmd_read(const struct options *o)
     if (!check_drive(o) || !check_image_drive(o))
         return EXIT_ERROR;
 
-    if (strlen(o->image) + sizeof "~FDI000.$$$" > sizeof temp) {
+    if (!outfile_fits(o->image)) {
         out_error("the image's name is too long", (char *)NULL);
         return EXIT_ERROR;
     }
-    /* Said now, before the disk is read; publish() is what enforces it. */
+    /* Said now, before the disk is read; outfile_publish() enforces it. */
     existed = file_exists(o->image);
     if (existed && !o->overwrite) {
         out_error(o->image, " exists; give --overwrite to replace it",
@@ -780,15 +701,10 @@ int cmd_read(const struct options *o)
      * only noted, so that it is taken away again. */
     interrupted = 0;
     signal(SIGINT, on_interrupt);
-    for (i = 0; i < SCRATCH_NAMES; i++) {
-        scratch_at(o->image, temp, i);
-        fd = file_create(temp);
-        if (fd >= 0 || errno != EEXIST)
-            break;
-    }
+    fd = outfile_create(o->image, temp);
     if (fd < 0) {
         signal(SIGINT, SIG_DFL);
-        if (i >= SCRATCH_NAMES)
+        if (errno == EEXIST)
             out_error("cannot create ", o->image, ": no name is free for a "
                       "temporary file (~FDInnn.$$$)", (char *)NULL);
         else
@@ -809,7 +725,7 @@ int cmd_read(const struct options *o)
         fputc('\n', stdout);
         if (o->allocated) {
             out_str(stdout, "Allocated sectors only: ");
-            out_plan(stdout);
+            out_plan(stdout, &plan);
         }
     }
 
@@ -893,7 +809,7 @@ int cmd_read(const struct options *o)
         goto fail;
     }
     unreadable_flush();
-    if (!publish(o, temp)) {
+    if (!outfile_publish(o->image, temp, o->overwrite, "image")) {
         signal(SIGINT, SIG_DFL);
         progress_break();
         return EXIT_ERROR;
@@ -919,7 +835,7 @@ fail:
     progress_break();
     if (fd >= 0)
         file_close(fd);
-    discard(temp);
+    outfile_discard(temp);
     if (existed)
         out_str(stderr, "The existing image is unchanged.\n");
     return EXIT_ERROR;
@@ -1320,7 +1236,7 @@ int cmd_verify(const struct options *o)
         fputc('\n', stdout);
         if (o->allocated) {
             out_str(stdout, "Allocated sectors only: ");
-            out_plan(stdout);
+            out_plan(stdout, &plan);
         }
     }
 
@@ -1398,6 +1314,80 @@ refuse:
 /* ------------------------------------------------------------------ */
 /* INFO */
 
+/* INFO of an image file: what it is by its size and its boot sector,
+ * read from the file alone.  No floppy drive is touched. */
+static int info_image(const struct options *o)
+{
+    static struct vol vol;
+    const struct format *f;
+    const char *why;
+    int open_failed;
+
+    why = vol_open(&vol, o->image, &open_failed);
+    if (open_failed) {
+        out_error("cannot open ", o->image, ": ", strerror(errno),
+                  (char *)NULL);
+        vol_close(&vol);
+        return EXIT_ERROR;
+    }
+    out_str(stdout, "Image         ");
+    out_str(stdout, o->image);
+    fputc('\n', stdout);
+    f = format_of_size(vol.length);
+    out_str(stdout, "Disk          ");
+    if (f != NULL) {
+        out_geometry(stdout, &f->geometry);
+        out_str(stdout, ", by its size\n");
+    } else {
+        out_str(stdout, "not the size of a standard floppy\n");
+    }
+    out_str(stdout, "Size          ");
+    if (vol.length % SECTOR == 0) {
+        out_num(stdout, vol.length / SECTOR);
+        out_str(stdout, " sectors, ");
+    }
+    out_num(stdout, vol.length);
+    out_str(stdout, vol.length % SECTOR == 0 ? " bytes\n" :
+                    " bytes, not whole sectors\n");
+
+    out_str(stdout, "Filesystem    ");
+    if (why != NULL) {
+        out_str(stdout, "none that FDIMG can read: ");
+        out_str(stdout, why);
+        fputc('\n', stdout);
+        vol_close(&vol);
+        return EXIT_OK;
+    }
+    out_plan(stdout, &vol.plan);
+    out_oem(stdout, vol.oem);
+    out_layout(stdout, &vol.plan.bpb);
+    out_str(stdout, "Boot sector   ");
+    out_num(stdout, vol.plan.bpb.total);
+    out_str(stdout, " sectors, ");
+    out_num(stdout, vol.plan.bpb.track_sectors);
+    out_str(stdout, " per track, ");
+    out_num(stdout, vol.plan.bpb.heads);
+    out_str(stdout, vol.plan.bpb.heads == 1 ? " head\n" : " heads\n");
+    if (vol.plan.bpb.fats > 1) {
+        out_str(stdout, "FAT copies    ");
+        if (vol.differ == 0) {
+            out_str(stdout, "the same\n");
+        } else {
+            out_str(stdout, "different for ");
+            out_num(stdout, vol.differ);
+            out_str(stdout, vol.differ == 1 ? " cluster" : " clusters");
+            out_str(stdout, ", which no file is read through\n");
+        }
+    }
+    if (vol.have_label) {
+        out_str(stdout, "Volume label  ");
+        out_str(stdout, vol.label);
+        fputc('\n', stdout);
+    }
+    vol_close(&vol);
+    return EXIT_OK;
+}
+
 int cmd_info(const struct options *o)
 {
     struct geometry g, max;
@@ -1405,9 +1395,10 @@ int cmd_info(const struct options *o)
     const char *why;
     unsigned total;
     int fatal;
-    int i;
 
     memset(&fdimg_stats, 0, sizeof fdimg_stats);
+    if (o->image != NULL)
+        return info_image(o);
     if (!check_drive(o))
         return EXIT_ERROR;
 
@@ -1443,7 +1434,7 @@ int cmd_info(const struct options *o)
         fputc('\n', stdout);
         return EXIT_OK;
     }
-    out_plan(stdout);
+    out_plan(stdout, &plan);
 
     /* make_plan left the last copy of the FAT in fatbuf, not the boot
      * sector: read that again for its name. */
@@ -1453,25 +1444,10 @@ int cmd_info(const struct options *o)
 
         if (read_for_plan(o, &g, 0, 1, fatbuf, &bad, &readable) != 0)
             return EXIT_ERROR;
-        if (bad == 0) {
-            out_str(stdout, "OEM name      ");
-            for (i = 3; i < 11; i++)
-                fputc(fatbuf[i] >= 0x20 && fatbuf[i] < 0x7F ? fatbuf[i] : '.',
-                      stdout);
-            fputc('\n', stdout);
-        }
+        if (bad == 0)
+            out_oem(stdout, fatbuf + 3);
     }
-    out_str(stdout, "Layout        ");
-    out_num(stdout, plan.bpb.reserved);
-    out_str(stdout, " reserved, ");
-    out_num(stdout, plan.bpb.fats);
-    out_str(stdout, plan.bpb.fats == 1 ? " FAT of " : " FATs of ");
-    out_num(stdout, plan.bpb.fat_sectors);
-    out_str(stdout, ", ");
-    out_num(stdout, plan.bpb.root_sectors);
-    out_str(stdout, " root directory sectors; media byte ");
-    out_hex2(stdout, plan.bpb.media);
-    out_str(stdout, "h\n");
+    out_layout(stdout, &plan.bpb);
     out_str(stdout, "Allocated     ");
     out_num(stdout, total - plan_skipped(&plan));
     out_str(stdout, " sectors to read, ");

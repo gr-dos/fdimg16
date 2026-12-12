@@ -28,6 +28,31 @@ void out_numw(FILE *fp, unsigned long n, int width)
     fputs(p, fp);
 }
 
+void out_num0(FILE *fp, unsigned long n, int width)
+{
+    const char *s = num_text(n);
+    int len = 0;
+
+    while (s[len] != '\0')
+        len++;
+    while (width-- > len)
+        fputc('0', fp);
+    fputs(s, fp);
+}
+
+const char *num_text(unsigned long n)
+{
+    static char buf[12];
+    char *p = buf + sizeof buf;
+
+    *--p = '\0';
+    do {
+        *--p = (char)('0' + (int)(n % 10));
+        n /= 10;
+    } while (n != 0);
+    return p;
+}
+
 void out_num(FILE *fp, unsigned long n)
 {
     out_numw(fp, n, 0);

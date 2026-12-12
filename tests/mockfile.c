@@ -7,20 +7,27 @@
  */
 
 #include <errno.h>
+#include <string.h>
 
 #include "mockfile.h"
 
-#define file_create real_create
-#define file_write  real_write
-#define file_close  real_close
-#define file_rename real_rename
-#define file_remove real_remove
+#define file_create   real_create
+#define file_write    real_write
+#define file_close    real_close
+#define file_rename   real_rename
+#define file_remove   real_remove
+#define file_mkdir    real_mkdir
+#define file_set_time real_set_time
+#define file_set_attr real_set_attr
 #include "../src/file.c"
 #undef file_create
 #undef file_write
 #undef file_close
 #undef file_rename
 #undef file_remove
+#undef file_mkdir
+#undef file_set_time
+#undef file_set_attr
 
 struct mockfile mockfile;
 
@@ -58,6 +65,12 @@ int file_create(const char *path)
 
 int file_write(int fd, const void *buf, unsigned n)
 {
+    mockfile.writes++;
+    if (mockfile.write_hook != NULL && mockfile.write_hook_after != 0 &&
+        mockfile.writes > mockfile.write_hook_after) {
+        mockfile.write_hook_after = 0;
+        mockfile.write_hook();
+    }
     if (fails(&mockfile.lost))
         return (int)n;
     if (fails(&mockfile.write)) {
@@ -98,4 +111,35 @@ int file_remove(const char *path)
         return -1;
     }
     return real_remove(path);
+}
+
+int file_mkdir(const char *path)
+{
+    mockfile.mkdirs++;
+    if (fails(&mockfile.mkdir)) {
+        errno = EACCES;
+        return -1;
+    }
+    return real_mkdir(path);
+}
+
+int file_set_time(int fd, unsigned date, unsigned time)
+{
+    if (fails(&mockfile.set_time)) {
+        errno = EACCES;
+        return -1;
+    }
+    return real_set_time(fd, date, time);
+}
+
+int file_set_attr(const char *path, unsigned attr)
+{
+    mockfile.attr_sets++;
+    mockfile.last_attr = attr;
+    strncpy(mockfile.last_attr_path, path, sizeof mockfile.last_attr_path - 1);
+    if (fails(&mockfile.set_attr)) {
+        errno = EACCES;
+        return -1;
+    }
+    return real_set_attr(path, attr);
 }

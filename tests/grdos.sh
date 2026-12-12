@@ -19,7 +19,11 @@
 # The GR-DOS release is downloaded once into build/grdos and checked
 # against the SHA-256 below.
 #
-# Usage: tests/grdos.sh [path/to/fdimg.exe [path/to/fault.com]]
+# Last, LIST, EXTRACT and INFO of image files are run on GR-DOS booted
+# from the hard disk, with no floppy drive attached at all.
+#
+# Usage: tests/grdos.sh [path/to/fdimg.exe [path/to/fault.com
+#                       [path/to/mbr.bin]]]
 # Environment: QEMU (default qemu-system-i386), KEEP=1 to keep the work
 #              directory.
 
@@ -33,13 +37,15 @@ GRDOS_URL=https://github.com/gr-dos/gr-dos/releases/download/v$GRDOS_VERSION/$GR
 top=$(cd "$(dirname "$0")/.." && pwd)
 exe=${1:-$top/fdimg.exe}
 fault=${2:-$top/build/fault.com}
+mbr=${3:-$top/build/mbr.bin}
 QEMU=${QEMU:-qemu-system-i386}
 
-for t in "$QEMU" curl mformat mcopy mdir mdel mkfs.fat; do
+for t in "$QEMU" curl mformat mcopy mdir mdel mmd mlabel mattrib mkfs.fat; do
     command -v "$t" >/dev/null || { echo "$t not found" >&2; exit 2; }
 done
 [ -f "$exe" ] || { echo "$exe not found" >&2; exit 2; }
 [ -f "$fault" ] || { echo "$fault not found (make build/fault.com)" >&2; exit 2; }
+[ -f "$mbr" ] || { echo "$mbr not found (make build/mbr.bin)" >&2; exit 2; }
 
 cache=$top/build/grdos
 mkdir -p "$cache"
@@ -53,7 +59,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/grdosfdimg.XXXXXX")
 pass=0
 fail=0
 LC_ALL=C
-export LC_ALL
+# DOS's times are local; mtools takes the host's zone
+TZ=UTC
+export LC_ALL TZ
 
 ok()     { pass=$((pass + 1)); }
 not_ok() { echo "FAIL: $*"; fail=$((fail + 1)); }
@@ -704,6 +712,156 @@ rc 4 1
 check "$s step 4: the existing image is as it was" cmp -s $s/KEEP.IMG two.dat
 check "$s step 4: no temporary file left" sh -c "! grep -q '~FDI' $s/O5.TXT"
 check "$s step 4: (the listing has the image)" grep -q 'KEEP' $s/O5.TXT
+
+# ------------------------------------------------------------------
+# The files in image files on the hard disk, with no floppy drive
+# attached: GR-DOS is booted from C:, and INFO, LIST and EXTRACT read
+# two images made with mtools.  What EXTRACT makes is compared with what
+# mtools extracts, and FAULT.COM counts the BIOS's floppy calls, which
+# must be none.
+#
+# The hard disk is made bootable by a first boot, from the GR-DOS
+# floppy, which runs SYS C: (tests/mbr.asm is the master boot record
+# that mkfs.fat does not write).
+
+# fill IMAGE: nested, empty and fragmented, with times DOS can hold
+fill() {
+    touch -d '1999-12-31 23:59:58' one.dat
+    touch -d '2001-02-03 04:05:06' two.dat
+    touch -d '2010-10-10 10:10:10' gone.dat
+    : > zero.dat
+    touch -d '1980-01-01 00:00:00' zero.dat
+    mlabel -i "$1" ::FILES &&
+    mcopy -m -i "$1" one.dat ::ONE.DAT &&
+    mcopy -m -i "$1" gone.dat ::GONE.DAT &&
+    mcopy -m -i "$1" zero.dat ::ZERO.DAT &&
+    mmd -i "$1" ::DIR ::DIR/SUB ::EMPTY &&
+    mcopy -m -i "$1" two.dat ::DIR/TWO.DAT &&
+    mdel -i "$1" ::GONE.DAT &&
+    cat one.dat gone.dat > frag.dat && touch -d '2020-02-29 12:34:56' frag.dat &&
+    mcopy -m -i "$1" frag.dat ::DIR/SUB/FRAG.DAT &&
+    mattrib -i "$1" +r ::DIR/TWO.DAT || exit 2
+}
+
+# tree DIR: its files' "path size time", and its directories
+tree() {
+    (cd "$1" && find . -mindepth 1 -printf '%y %P %s %TY-%Tm-%Td %TT\n' |
+        sed 's/\.[0-9]* *$//; s/^d \([^ ]*\) .*/d \1/' | sort)
+}
+
+s=gfiles
+mkdir $s
+cp hd0.img $s/hd.img
+hd="$s/hd.img@@$HD_OFFSET"
+# SYS wants the root's first entries for the system files
+mlabel -c -i "$hd" :: || exit 2
+dd if="$mbr" of=$s/hd.img bs=446 count=1 conv=notrunc 2>/dev/null
+mformat -C -f 1440 -i disk1.img :: && fill disk1.img
+mformat -C -f 360 -i disk2.img :: && fill disk2.img
+for n in 1 2; do
+    rm -rf ref$n
+    mkdir ref$n
+    mcopy -s -m -n -i disk$n.img '::*' ref$n/ || exit 2
+    chmod -R u+w ref$n
+done
+
+# the first boot: from the floppy, to make C: bootable
+cat > $s/steps.txt <<'EOS'
+a:\sys c: >c:\o1.txt
+copy a:\command.com c:\ >c:\o2.txt
+EOS
+boot $s
+mcopy -n -i "$hd" ::IO.SYS ::COMMAND.COM $s/ 2>/dev/null
+check "$s: SYS made C: bootable" \
+    sh -c "[ -f $s/IO.SYS ] && [ -f $s/COMMAND.COM ]"
+
+# the second: from C:, with no floppy drive (QEMU's controller has none
+# attached, and the BIOS's equipment word says so)
+cat > $s/steps.txt <<'EOS'
+fdimg info c:\disk1.img >c:\o1.txt
+call rc 1
+fdimg list c:\disk1.img --recursive >c:\o2.txt
+call rc 2
+mkdir c:\out1
+fdimg extract c:\disk1.img --all -C c:\out1 >c:\o3.txt
+call rc 3
+mkdir c:\out2
+fdimg extract c:\disk2.img --all -C c:\out2 >c:\o4.txt
+call rc 4
+mkdir c:\out3
+fault e 0 2 0 0 0 0 0 0 c:\fdimg.exe extract c:\disk1.img --all -C c:\out3 >c:\o5.txt
+call rc 5
+fault e 1 2 0 0 0 0 0 0 c:\fdimg.exe list c:\disk2.img >c:\o6.txt
+call rc 6
+fault e 0 2 0 0 0 0 0 0 c:\fdimg.exe info a: >c:\o7.txt
+call rc 7
+fdimg extract c:\disk1.img one.dat -C c:\out1 >c:\o8.txt
+call rc 8
+mkdir c:\some
+cd \some
+fdimg extract c:\disk1.img dir\sub\frag.dat "*.dat" >c:\o9.txt
+call rc 9
+cd \
+EOS
+rc_bat | crlf > $s/rc.bat
+crlf > $s/steps.bat < $s/steps.txt
+printf '@echo off\r\npath c:\\\r\ncall steps.bat\r\noff\r\n' > $s/autoexec.bat
+printf '\260\000\346\364\315\040' > $s/off.com
+rm -f $s/R*.TXT $s/O*.TXT
+mcopy -o -i "$hd" "$exe" ::FDIMG.EXE &&
+mcopy -o -i "$hd" "$fault" ::FAULT.COM &&
+mcopy -o -i "$hd" $s/rc.bat $s/steps.bat $s/autoexec.bat $s/off.com :: &&
+mcopy -o -i "$hd" disk1.img ::DISK1.IMG &&
+mcopy -o -i "$hd" disk2.img ::DISK2.IMG || exit 2
+timeout 300 "$QEMU" -display none -no-reboot -m 4 \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x01 \
+    -global isa-fdc.fdtypeA=none -global isa-fdc.fdtypeB=none \
+    -drive "file=$s/hd.img,if=none,format=raw,id=hd0" \
+    -device "ide-hd,drive=hd0,bus=ide.0,unit=0,cyls=$HD_CYLINDERS,heads=$HD_HEADS,secs=$HD_SECTORS" \
+    -boot c >"$s/qemu.log" 2>&1
+status=$?
+check "$s: QEMU exit status $status, expected 1 (OFF.COM)" [ "$status" -eq 1 ]
+mcopy -n -i "$hd" '::R*.TXT' '::O*.TXT' "$s/" 2>/dev/null
+for d in OUT1 OUT2 SOME; do
+    rm -rf "$s/$d"
+    mcopy -s -m -n -i "$hd" "::$d" "$s/" 2>/dev/null
+done
+
+rc 1 0
+says 1 "Disk          1.44M ("
+says 1 "Volume label  FILES"
+rc 2 0
+says 2 "1999-12-31 23:59:58  ----A     30000  ONE.DAT"
+says 2 "  DIR\\SUB\\FRAG.DAT"
+says 2 "  D----     <DIR>  EMPTY"
+rc 3 0
+says 3 "Files extracted:          4"
+says 3 "Directories made:         3"
+rc 4 0
+for n in 1 2; do
+    check "$s: EXTRACT of disk$n is what mtools extracts" \
+        diff -r $s/OUT$n ref$n
+    tree $s/OUT$n > got$n.txt
+    tree ref$n > want$n.txt
+    check "$s: disk$n's files have their sizes and times" \
+        cmp -s got$n.txt want$n.txt
+done
+mcopy -n -i "$hd" ::DISK1.IMG got1.img && mcopy -n -i "$hd" ::DISK2.IMG got2.img
+check "$s: the images are unchanged" \
+    sh -c "cmp -s got1.img disk1.img && cmp -s got2.img disk2.img"
+# no floppy BIOS calls: A: and B: had no reads, writes or resets
+rc 5 0
+says 5 "fault: fired 0 reads 0 writes 0 resets 0 "
+rc 6 0
+says 6 "fault: fired 0 reads 0 writes 0 resets 0 "
+# and there really is no floppy drive
+rc 7 1
+says 7 "there is no floppy drive A:"
+rc 8 1                          # ONE.DAT is there
+rc 9 0
+says 9 "Files extracted:          3"
+check "$s: names and wildcards" \
+    sh -c "cmp -s $s/SOME/DIR/SUB/FRAG.DAT frag.dat && cmp -s $s/SOME/ONE.DAT one.dat"
 
 # ------------------------------------------------------------------
 

@@ -6,12 +6,17 @@ link and no second computer, and the images it makes are the plain
 sector-by-sector files that emulators, Gotek/FlashFloppy drives and
 Linux tools use.
 
+It also lists and extracts the files in such an image, on a machine with
+no floppy drive at all: an image copied to the hard disk is read as a
+file, with no drive letter, driver or TSR, and nothing is written to it.
+
 It is built with Open Watcom and
 [libc16](https://github.com/gr-dos/libc16) from the
 [hello16](https://github.com/gr-dos/hello16) template, and is a
-small-model, real-mode 8086 executable (about 22 KB on disk and 60 KB of
-memory) for any DOS 2.0 or later, from an original PC or NEC V20 up. It
-uses BIOS INT 13h for the disk, fixed buffers of conventional memory,
+small-model, real-mode 8086 executable (about 40 KB on disk, and 86 KB
+of conventional memory while it runs) for any DOS 2.0 or later, from an
+original PC or NEC V20 up. It uses BIOS INT 13h for the disk, ordinary
+DOS file calls for image files, fixed buffers of conventional memory,
 and no EMS or XMS.
 
 FDIMG is its own program under the MIT license. It is not a port of,
@@ -24,6 +29,10 @@ and shares no code with, FreeDOS DISKCOPY or the DISKCOPY of
     FDIMG WRITE image drive: [options]
     FDIMG VERIFY drive: image [options]
     FDIMG INFO drive: [options]
+    FDIMG INFO image
+    FDIMG LIST image [directory] [--recursive]
+    FDIMG EXTRACT image name... [-C dir] [--overwrite] [--quiet]
+    FDIMG EXTRACT image --all [-C dir] [--overwrite] [--quiet]
 
 The operands are in the order the data moves: from, then to. `drive:`
 is `A:` or `B:`.
@@ -33,7 +42,9 @@ is `A:` or `B:`.
 | `READ` | copies the disk in a floppy drive to an image file |
 | `WRITE` | copies an image file to the disk in a floppy drive |
 | `VERIFY` | compares the disk in a floppy drive with an image file |
-| `INFO` | describes the disk in a floppy drive |
+| `INFO` | describes the disk in a floppy drive, or an image file |
+| `LIST` | lists the files in an image file's FAT12 filesystem |
+| `EXTRACT` | copies files and directories out of an image file |
 
 | Option | Meaning |
 | --- | --- |
@@ -45,14 +56,19 @@ is `A:` or `B:`.
 | `--geometry=G` | the disk's format, instead of finding it: `160K`, `180K`, `320K`, `360K`, `720K`, `1.2M`, `1.44M`, `2.88M`, or `cylinders/heads/sectors` |
 | `--verify` | `WRITE`: read back and compare what was written |
 | `-y`, `--yes` | `WRITE`: do not ask before replacing the disk |
-| `--overwrite` | `READ`: replace an image file that exists |
-| `-q`, `--quiet` | show no progress |
+| `--overwrite` | `READ`: replace an image file that exists; `EXTRACT`: replace files that exist |
+| `-r`, `--recursive` | `LIST`: the directories within, and theirs, too |
+| `--all` | `EXTRACT`: every file and directory in the image |
+| `-C dir`, `--directory=dir` | `EXTRACT`: into this directory, which must exist (default: the current one) |
+| `-q`, `--quiet` | show no progress; `EXTRACT`: do not name each file |
 | `-h`, `-?`, `/?`, `--help` | show help |
 | `--version` | show version |
 
 Commands and options are case-insensitive and options may be anywhere
 on the line. An option that does not apply to the command (`WRITE
---allocated`, `VERIFY --recover`) is an error, not ignored.
+--allocated`, `VERIFY --recover`, `LIST --geometry=1.44M`) is an error,
+not ignored. `INFO` takes a drive if its operand is a drive letter and
+a colon, and an image file otherwise.
 
 ### Examples
 
@@ -92,12 +108,35 @@ on the line. An option that does not apply to the command (`WRITE
     Sectors different:      0
     The disk and the image are the same.
 
+    C:\>fdimg list disk1.img --recursive
+    Volume label  DISK 1
+    Directory     \
+    1994-03-05 12:34:56  ----A      1234  README.TXT
+    1994-03-05 12:30:00  D----     <DIR>  GAMES
+    1994-03-05 12:30:00  D----     <DIR>  GAMES\SAVES
+    1994-03-05 12:35:00  ----A     81920  GAMES\FOO.EXE
+    1994-03-05 12:34:56  -R--A      1234  GAMES\FOO.CFG
+    Files         3, 84388 bytes
+    Directories   2
+
+    C:\>fdimg extract disk1.img --all -C c:\foo
+    Extracting from disk1.img to c:\foo
+    README.TXT
+    GAMES\
+    GAMES\SAVES\
+    GAMES\FOO.EXE
+    GAMES\FOO.CFG
+    Files extracted:          3
+    Bytes extracted:      84388
+    Directories made:         2
+    Not extracted:            0
+
 ### Exit status
 
 | Status | Meaning |
 | --- | --- |
-| 0 | done, and everything asked for was read, written or the same |
-| 1 | failed: a refusal, an I/O error, or a disk that could not all be read |
+| 0 | done, and everything asked for was read, written, listed, extracted or the same |
+| 1 | failed: a refusal, an I/O error, a disk that could not all be read, or an image whose files could not all be listed or extracted |
 | 2 | bad command line |
 | 3 | `READ --recover` made an image in which unreadable sectors are filled |
 | 4 | `VERIFY`, or `WRITE --verify`, found the disk and the image different |
@@ -325,6 +364,166 @@ Sectors of the disk that cannot be read are reported and counted; the
 disk was then not all compared, and the status is 1 even if nothing
 that was compared differs.
 
+## The files in an image
+
+`INFO`, `LIST` and `EXTRACT` of an image file read only that file, with
+ordinary DOS file calls, a sector or a track's worth at a time; nothing
+is loaded whole but the first copy of the FAT (6 KB at most). They make
+no BIOS disk call and never look for a floppy drive, so they work on a
+machine that has none: copy the image to the hard disk (or a RAM disk,
+or anywhere else DOS can read a file) and work there. The image is
+opened read-only and is never written, whatever is asked.
+
+The image must be a raw image of a FAT12 volume: any of the formats in
+Images, or another layout of 512-byte sectors whose boot sector says
+what it is (`mkfs.fat`'s one-FAT or larger-cluster volumes, say). It is
+checked as `--allocated` checks a disk (see Allocated mode): a boot
+sector with a usable BIOS parameter block, a volume no larger than the
+image (a truncated image is refused, not read as far as it goes), no
+more clusters than FAT12 has, and a FAT that begins with the media byte.
+Whatever follows the volume, in an image larger than it, is not looked
+at.
+
+DOS 1 disks have no parameter block in their boot sector, only a media
+byte in the FAT that stands for one of a few layouts. FDIMG does not
+guess the layout from that byte and the image's size: such an image is
+refused ("before DOS 2"). FAT16 and FAT32 volumes, and hard disk images
+with a partition table, are refused too.
+
+### INFO
+
+    C:\>fdimg info disk1.img
+    Image         disk1.img
+    Disk          1.44M (80 cylinders, 2 heads, 18 sectors per track), by its size
+    Size          2880 sectors, 1474560 bytes
+    Filesystem    FAT12, 2847 clusters of 1 sector: 2679 free
+    OEM name      MSDOS5.0
+    Layout        1 reserved, 2 FATs of 9, 14 root directory sectors; media byte F0h
+    Boot sector   2880 sectors, 18 per track, 2 heads
+    FAT copies    the same
+    Volume label  DISK 1
+
+`Disk` is the format the image's size is, if it is one; `Boot sector`
+is what the boot sector says. An image whose filesystem cannot be read
+is still described, with the reason (`Filesystem    none that FDIMG
+can read: ...`), and the status is 0, as for a drive.
+
+### LIST
+
+`LIST` lists the root directory, or the directory named after the
+image; `--recursive` lists the directories in it, and theirs, too, with
+each entry's path from the directory listed. Each line is the date and
+time the entry has, its attributes (`D` directory, `R` read-only, `H`
+hidden, `S` system, `A` archive, or `-`), its size or `<DIR>`, and its
+name. The volume label, deleted entries, the parts of long names (whose
+files are listed under their short names, as DOS shows them), `.` and
+`..` are not listed. A summary counts the files, their bytes and the
+directories.
+
+`LIST` also checks what it lists, from the FAT alone, without reading
+the files: every file's chain must be sound, and every directory it
+lists sound and without a name twice (see Damage). An entry that is not
+is listed with the reason after it, a directory that cannot be listed
+says so, the reasons are on standard error too, and a `Damaged` line
+counts them; the status is then 1.
+
+### EXTRACT
+
+`EXTRACT` copies out what it is asked for, into the current directory
+or the one `-C` names. That directory must exist: it is not made, so
+that a mistyped name is an error and not a new directory. Inside it,
+each file goes where it is in the image: `GAMES\FOO.EXE` is extracted
+as `GAMES\FOO.EXE`, and `GAMES` is made if it is not there. What to
+extract is given as:
+
+- **A name**, such as `README.TXT` or `GAMES\FOO.EXE`: that file. If it
+  is a directory (`GAMES`), the directory and everything in it, its
+  empty directories too. `\` is the root: everything.
+- **A wildcard**, `*` and `?` as DOS has them, in the last part only:
+  `*.EXE`, `GAMES\F?O.*`. It matches the files of that one directory,
+  hidden and system ones too, and no directories, as `COPY` does: to
+  extract a directory's tree, name the directory. As in DOS, `*` alone
+  matches only names with no extension, and `*.*` every name.
+- **`--all`**: every file and directory in the image, empty
+  directories too. No names may be given with it.
+
+Several may be given, and what two of them ask for is extracted once.
+Names are DOS's 8.3 names, in any case, with `\` or `/` between the
+parts (a leading one is allowed). A part that is not an 8.3 name, `.` or
+`..`, a drive letter, or a wildcard before the last part is a bad
+command line (status 2). Every name and wildcard must find something:
+if one does not, FDIMG says which and extracts nothing at all.
+
+Each file gets the date and time its entry has, and its read-only,
+hidden, system and archive attributes. The directories made get the
+time they were made: DOS has no call to set a directory's. Volume labels
+are not extracted.
+
+A file that exists is not replaced without `--overwrite`, and is never
+replaced if it is read-only, hidden or system, if it is a directory, or
+if it is the image being read (DOS's `TRUENAME` is asked; where DOS
+cannot say, before DOS 3.0, an existing file is not replaced at all).
+A directory that exists is used as it is. Each file is made as `READ`
+makes an image (see The image file): under a temporary name,
+`~FDInnn.$$$`, in its directory, and given its own name only when it is
+whole, closed and of its size; with `--overwrite` the old file is kept
+until then. A failure, or Ctrl-C, never leaves part of a file under its
+name, nor harms a file that was there.
+
+What cannot be extracted (damage in the image, a name DOS cannot have,
+a file in the way, a directory that cannot be made) is reported with
+the reason, passed over and counted as `Not extracted`; everything else
+is extracted, and the status is 1. A failure to create or write a file
+(a full or write-protected disk), or Ctrl-C, ends the command: the
+summary says what was extracted before it, and `The extraction was not
+finished.` What was extracted before a failure is kept.
+
+### Damage
+
+Nothing in an image is trusted. A file is extracted only if:
+
+- its name is one DOS can have: characters DOS allows in names, in
+  upper case, with no space inside it, and not a device's (`CON`,
+  `PRN`, `AUX`, `NUL`, `CLOCK$`, `COM1` to `COM9`, `LPT1` to `LPT9`,
+  with any extension). A name in an image therefore cannot reach
+  outside the directory it is extracted to.
+- its name is ASCII. Characters from 80h are the code page's, and so is
+  their case: DOS folds a name to upper case by the country's table
+  when it opens or makes a file, so two names that differ only there
+  (`ü` and `Ü` in code page 437, 81h and 9Ah) may be the same file to
+  the DOS that extracts them, and one would replace the other. The
+  image does not say which code page it was written in, so such names
+  are listed but not extracted, files and directories alike, and
+  names and wildcards on the command line are matched by ASCII case
+  alone. Within ASCII no two valid names are one file: a name in an
+  image is valid only in upper case.
+- its chain of clusters is sound: each step is to a cluster of the
+  volume, never to one the FAT marks free, bad (FF7h) or reserved
+  (FF0h to FF6h, which are reserved values before they are cluster
+  numbers: a volume of more than 4,078 clusters, near FAT12's limit,
+  cannot use the clusters numbered so, and a chain to one, or a file
+  or directory that begins at one, is refused), and
+  the chain ends exactly where the file's size says it does: not before
+  (a chain cut short) and not after (lost clusters, or a loop). An
+  empty file has no cluster.
+- every copy of the FAT says the same of each cluster in its chain.
+  The first copy is followed; a cluster the copies disagree on is part
+  of no chain, so no file through it is extracted. `INFO` says how many
+  clusters the copies disagree on.
+
+A directory is followed only if its whole chain is sound in the same
+way, to its end and not only as far as the entry that ends its entries
+(the clusters after that are its own too, and a loop or a bad cluster
+there is damage all the same); it has no cluster that another
+directory has (a loop back to a directory above it, or a cross-link);
+it is no deeper than DOS's paths allow (32 levels); and its paths are
+not too long for DOS. One in which two entries have the same name is
+not listed or extracted at all, and a name or path given on the
+command line through such a name is refused: which entry is meant
+cannot be told, and one would replace the other. Two files that share
+clusters (a cross-link between files) are not detected; each is
+extracted with what its chain holds.
+
 ## How the format of a disk is found
 
 The BIOS says what kind of drive it is, not what disk is in it, so
@@ -368,7 +567,10 @@ and there the count is `--geometry`'s word alone.
 
 - Floppy drives `A:` and `B:` only. Fixed disks and partitions are out
   of scope.
-- 512-byte sectors, and FAT12 for `--allocated`.
+- 512-byte sectors, and FAT12 for `--allocated` and for the files in an
+  image. FDIMG does not change images: it does not add or delete files,
+  format images, or recover deleted files, and it is not a driver that
+  gives an image a drive letter.
 - FDIMG does not format disks.
 - The image file needs a drive with room for the whole image, which is
   checked before the disk is read. With one floppy drive, `A:` and `B:`
@@ -425,10 +627,26 @@ There are several layers, because no single one can show everything:
   sector, corrupt metadata, unreadable sectors with and without
   `--recover`, retries, write failures, write protection, verification
   mismatches, geometry mismatches and every safeguard.
+  `tests/test_extract.c` builds FAT12 images entry by entry for `INFO`,
+  `LIST` and `EXTRACT` of an image: every format, clusters larger than
+  FDIMG's buffer, nested, empty and fragmented files and directories,
+  names and wildcards, dates, times and attributes, every kind of
+  broken chain, bad names and devices' names, directories that loop or
+  have a name twice, FAT copies that disagree, truncated and foreign
+  images, existing files, the image itself as a file to replace, failed
+  writes, renames and directories, and Ctrl-C. Each checks that the
+  image is unchanged and that no floppy drive was asked anything.
+- **mtools** (`make test-mtools`, part of `make test`; needs `mtools`
+  and `dosfstools`). FDIMG built for the host lists and extracts images
+  that mtools and `mkfs.fat` made, in every format and three other
+  layouts, and what it lists and extracts must be what `mcopy` extracts:
+  the same files and bytes, sizes, dates and times, and directories.
 - **DOSBox-X** (`make dostest`, part of `make test`; needs `dosbox-x`
   and `mtools`). The real `FDIMG.EXE` on floppy images mounted as `A:`
   and `B:`, for all eight formats, with the results compared on the
-  host with the images and with what mtools says is allocated.
+  host with the images and with what mtools says is allocated; and
+  `INFO`, `LIST` and `EXTRACT` of images on `C:`, with no floppy image
+  mounted, compared with what mtools extracts.
   `make dostest DOSBOX=$PWD/tests/dosbox-8086` runs it on an emulated
   8086, where a later CPU's instruction is an illegal opcode.
 - **GR-DOS in QEMU** (`make test-grdos`; needs `qemu-system-i386`,
@@ -438,7 +656,12 @@ There are several layers, because no single one can show everything:
   in a 1.2M drive are found by reads that really fail, a 1.44M image is
   refused for a 720K disk, a write-protected disk refuses writes, and
   an empty drive fails without hanging `--recover`. An image on a
-  `SUBST`, `JOIN` or `ASSIGN` name for the floppy is refused.
+  `SUBST`, `JOIN` or `ASSIGN` name for the floppy is refused. Then
+  GR-DOS is booted from the hard disk (made bootable by its own `SYS`,
+  and `tests/mbr.asm`) with no floppy drive attached, and `INFO`,
+  `LIST` and `EXTRACT` of images on `C:` are compared with mtools;
+  `FAULT.COM` counts their BIOS calls on `A:` and `B:`, which must be
+  none.
 - **BIOS failures on GR-DOS** (part of `make test-grdos`). Neither
   emulator can produce a bad sector: DOSBox-X's BIOS never fails a
   read, and QEMU's controller ignores read errors. So
@@ -479,7 +702,7 @@ There are several layers, because no single one can show everything:
   and CI check: `FDIMG.EXE` contains nothing of Sprocket.
 
 Emulators have no marginal disks, worn drives or PC/XT BIOS: FDIMG has
-not yet been run on physical machines.
+not yet been run on physical machines, nor timed on XT-class hardware.
 
 ## Releases
 
@@ -493,11 +716,17 @@ a merge changes `VERSION`.
 
 - `src/main.c`: the command line
 - `src/image.c`: the `READ`, `WRITE`, `VERIFY` and `INFO` commands
+- `src/extract.c`: the `LIST` and `EXTRACT` commands
+- `src/fsimg.c`: the FAT12 filesystem in an image file: directories,
+  chains and names
+- `src/outfile.c`: making a file under a temporary name, for `READ`
+  and `EXTRACT`
 - `src/geom.c`: floppy formats, and finding the format of a disk
 - `src/fat.c`: FAT12 boot sectors and the allocated-only plan
 - `src/biosdisk.c`: INT 13h and the DOS calls, the only code that
   touches the machine (`src/disk.h` is its interface)
-- `src/file.c`: the image file's calls on DOS (`src/file.h`)
+- `src/file.c`: the calls on DOS for the files FDIMG makes
+  (`src/file.h`)
 - `src/out.c`: writing text and numbers
 - `help/FDIMG.txt`: the `HELP FDIMG` topic for GR-DOS
 - `tests/`: the tests described above

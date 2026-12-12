@@ -79,6 +79,11 @@ int sys_current_drive(void);
 #define PATH_UNKNOWN (-1)
 int sys_path_drive(const char *path);
 
+/* Whether two paths name the same file, by DOS's own answer (TRUENAME)
+ * for each: 1 if they do, 0 if not, and -1 if DOS cannot say (before
+ * DOS 3.0, or for a path it will not answer for).  b must exist. */
+int sys_same_file(const char *a, const char *b);
+
 /* Bytes free on a DOS drive (0 for A:); 0xFFFFFFFF if DOS cannot say. */
 unsigned long sys_disk_free(int drive);
 

@@ -10,6 +10,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "mockdisk.h"
 
@@ -64,6 +65,7 @@ int disk_changed(unsigned char drive)
 {
     struct mock_drive *d;
 
+    mock.bios_calls++;
     if (drive >= MOCK_DRIVES)
         abort();
     d = &mock.drive[drive];
@@ -80,6 +82,7 @@ unsigned char *disk_buffer(void)
 
 int disk_floppies(void)
 {
+    mock.bios_calls++;
     return mock.floppies;
 }
 
@@ -90,6 +93,7 @@ int disk_drive_type(unsigned char drive, struct geometry *max)
         { 80, 2, 18 }, { 80, 2, 36 }
     };
 
+    mock.bios_calls++;
     if (drive >= MOCK_DRIVES)
         abort();
     *max = by_type[mock.drive[drive].type];
@@ -100,6 +104,7 @@ int disk_drive_type(unsigned char drive, struct geometry *max)
 
 void disk_reset(unsigned char drive)
 {
+    mock.bios_calls++;
     if (drive >= MOCK_DRIVES)
         abort();
 }
@@ -111,6 +116,7 @@ unsigned char disk_io(unsigned char op, unsigned char drive, unsigned cylinder,
     struct mock_drive *d;
     unsigned lba, i;
 
+    mock.bios_calls++;
     /* What FDIMG must never ask for. */
     if (drive >= MOCK_DRIVES || (op != DISK_READ && op != DISK_WRITE) ||
         count == 0 || count > CHUNK_SECTORS || sector == 0 ||
@@ -195,6 +201,17 @@ int sys_path_drive(const char *path)
     if (d >= 0 && d < 26 && mock.alias[d] != 0)
         return mock.alias[d] - 1;
     return d;
+}
+
+int sys_same_file(const char *a, const char *b)
+{
+    struct stat sa, sb;
+
+    if (mock.truename_fails)
+        return -1;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0)
+        return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
 
 unsigned long sys_disk_free(int drive)
