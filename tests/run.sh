@@ -42,7 +42,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dosfdimg.XXXXXX")
 pass=0
 fail=0
 LC_ALL=C
-export LC_ALL
+# DOS's times are local; DOSBox-X and mtools take the host's zone
+TZ=UTC
+export LC_ALL TZ
 
 ok()     { pass=$((pass + 1)); }
 not_ok() { echo "FAIL: $*"; fail=$((fail + 1)); }
@@ -103,11 +105,8 @@ free_sectors() {
     echo $((bytes / 512))
 }
 
-# session DIR A-IMAGE B-IMAGE: run DIR/steps.bat with the images as A:
-# and B:.  The data rate limits are off: DOSBox-X otherwise takes as
-# long as a real drive would.
-session() {
-    cp "$exe" "$1/fdimg.exe"
+# rc_bat DIR: DIR/rc.bat, which records the exit status of step N
+rc_bat() {
     cat > "$1/rc.bat" <<'EOS'
 @echo off
 if errorlevel 5 goto rc5
@@ -133,6 +132,14 @@ goto end
 echo rc5 >c:\r%1.txt
 :end
 EOS
+}
+
+# session DIR A-IMAGE B-IMAGE: run DIR/steps.bat with the images as A:
+# and B:.  The data rate limits are off: DOSBox-X otherwise takes as
+# long as a real drive would.
+session() {
+    cp "$exe" "$1/fdimg.exe"
+    rc_bat "$1"
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
         "$DOSBOX" -defaultconf -silent -nogui -nomenu \
         -set "cpu cycles=max" \
@@ -408,6 +415,123 @@ says 24 "Continue (Y/N)?"
 count 24 "Sectors written:" 1440
 check "$s: A: was never written" cmp -s $s/src.img src.img
 check "$s: B: holds what was there before" cmp -s $s/dst.img b-before.img
+
+# ------------------------------------------------------------------
+# the files in images on C:, with no floppy drive mounted: INFO, LIST
+# and EXTRACT of a 1.44M and a 360K image made with mtools, compared on
+# the host with what mtools extracts from them
+
+# fill IMAGE: nested, empty and fragmented, with times DOS can hold
+fill() {
+    touch -d '1999-12-31 23:59:58' one.dat
+    touch -d '2001-02-03 04:05:06' two.dat
+    touch -d '2010-10-10 10:10:10' gone.dat
+    : > zero.dat
+    touch -d '1980-01-01 00:00:00' zero.dat
+    mlabel -i "$1" ::FILES &&
+    mcopy -m -i "$1" one.dat ::ONE.DAT &&
+    mcopy -m -i "$1" gone.dat ::GONE.DAT &&
+    mcopy -m -i "$1" zero.dat ::ZERO.DAT &&
+    mmd -i "$1" ::DIR ::DIR/SUB ::EMPTY &&
+    mcopy -m -i "$1" two.dat ::DIR/TWO.DAT &&
+    mdel -i "$1" ::GONE.DAT &&
+    cat one.dat gone.dat > frag.dat && touch -d '2020-02-29 12:34:56' frag.dat &&
+    mcopy -m -i "$1" frag.dat ::DIR/SUB/FRAG.DAT &&
+    mattrib -i "$1" +r ::DIR/TWO.DAT || exit 2
+}
+
+# tree DIR: its files' "path size time", and its directories
+tree() {
+    (cd "$1" && find . -mindepth 1 -printf '%y %P %s %TY-%Tm-%Td %TT\n' |
+        sed 's/\.[0-9]* *$//; s/^d \([^ ]*\) .*/d \1/' | sort)
+}
+
+s=files
+mkdir $s
+mformat -C -f 1440 -i $s/disk1.img :: && fill $s/disk1.img
+mformat -C -f 360 -i $s/disk2.img :: && fill $s/disk2.img
+cp $s/disk1.img disk1.img
+cp $s/disk2.img disk2.img
+for n in 1 2; do
+    mkdir ref$n
+    mcopy -s -m -n -i disk$n.img '::*' ref$n/ || exit 2
+    chmod -R u+w ref$n
+done
+cat > $s/steps.bat <<'EOS'
+@echo off
+fdimg info disk1.img >o1.txt
+call rc 1
+fdimg list disk1.img --recursive >o2.txt
+call rc 2
+mkdir out1
+fdimg extract disk1.img --all -C out1 >o3.txt
+call rc 3
+mkdir out2
+fdimg EXTRACT DISK2.IMG --ALL -C C:\OUT2\ >o4.txt
+call rc 4
+fdimg extract disk1.img one.dat -C out1 >o5.txt
+call rc 5
+mkdir some
+cd some
+c:\fdimg extract ..\disk1.img dir\sub\frag.dat "*.dat" >..\o6.txt
+call c:\rc 6
+cd ..
+fdimg extract disk1.img nosuch.dat -C some >o7.txt
+call rc 7
+fdimg list disk2.img dir >o8.txt
+call rc 8
+fdimg info disk2.img >o9.txt
+call rc 9
+fdimg extract disk1.img one.dat -C out1 --overwrite >o10.txt
+call rc 10
+EOS
+# no imgmount: no floppy drive is used, nor needs to be there
+cp "$exe" $s/fdimg.exe
+rc_bat $s
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 300 \
+    "$DOSBOX" -defaultconf -silent -nogui -nomenu \
+    -set "cpu cycles=max" \
+    -set "dos hard drive data rate limit=0" \
+    -c "mount c \"$work/$s\"" \
+    -c "c:" -c "steps.bat" -c "exit" >"$s/dosbox.log" 2>&1
+
+rc 1 0
+says 1 "Disk          1.44M ("
+says 1 "Filesystem    FAT12, "
+says 1 "Volume label  FILES"
+rc 2 0
+says 2 "  DIR\\SUB\\FRAG.DAT"
+says 2 "1999-12-31 23:59:58  ----A     30000  ONE.DAT"
+says 2 "  D----     <DIR>  EMPTY"
+says 2 "Files         4, "
+rc 3 0
+says 3 "Files extracted:          4"
+says 3 "Directories made:         3"
+rc 4 0
+for n in 1 2; do
+    # DOS made the names; the host keeps them as DOS gave them
+    check "$s: EXTRACT of disk$n is what mtools extracts" \
+        diff -r $s/[Oo][Uu][Tt]$n ref$n
+    tree $s/[Oo][Uu][Tt]$n | tr a-z A-Z > got$n.txt
+    tree ref$n | tr a-z A-Z > want$n.txt
+    check "$s: disk$n's files have their sizes and times" \
+        cmp -s got$n.txt want$n.txt
+done
+check "$s: the images are unchanged" \
+    sh -c "cmp -s $s/disk1.img disk1.img && cmp -s $s/disk2.img disk2.img"
+rc 5 1                          # ONE.DAT is there
+rc 6 0
+says 6 "Files extracted:          3"
+check "$s: names and wildcards" \
+    sh -c "cmp -s $s/[Ss][Oo][Mm][Ee]/[Dd][Ii][Rr]/[Ss][Uu][Bb]/[Ff][Rr][Aa][Gg].[Dd][Aa][Tt] frag.dat &&
+           cmp -s $s/[Ss][Oo][Mm][Ee]/[Oo][Nn][Ee].[Dd][Aa][Tt] one.dat"
+rc 7 1
+rc 8 0
+says 8 "Directory     \\DIR"
+says 8 "  TWO.DAT"
+rc 9 0
+says 9 "Disk          360K ("
+rc 10 0
 
 # ------------------------------------------------------------------
 

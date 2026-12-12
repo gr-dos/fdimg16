@@ -1,5 +1,5 @@
 Topic: FDIMG
-Summary: Reads, writes and verifies raw floppy disk images
+Summary: Reads, writes and verifies floppy images; extracts their files
 Origin: fdimg16
 Group: command
 Files: FDIMG.EXE
@@ -9,11 +9,20 @@ Syntax
   FDIMG WRITE image drive: [options]
   FDIMG VERIFY drive: image [options]
   FDIMG INFO drive: [options]
+  FDIMG INFO image
+  FDIMG LIST image [directory] [--recursive]
+  FDIMG EXTRACT image name... [-C dir] [--overwrite] [--quiet]
+  FDIMG EXTRACT image --all [-C dir] [--overwrite] [--quiet]
 
   READ         Copies the disk in a floppy drive to an image file.
   WRITE        Copies an image file to the disk in a floppy drive.
   VERIFY       Compares the disk in a floppy drive with an image file.
-  INFO         Describes the disk in a floppy drive.
+  INFO         Describes the disk in a floppy drive, or an image file.
+  LIST         Lists the files in an image file: its root directory,
+               or the directory named.
+  EXTRACT      Copies files out of an image file.  A name is that file,
+               or a directory with everything in it; a wildcard (* and
+               ?, in the last part only) the files of one directory.
   drive:       A: or B:.
   image        The image file: every sector of the disk, in order.
   --raw        Reads every sector. The default.
@@ -32,7 +41,13 @@ Syntax
   --yes        WRITE: does not ask before replacing the disk. Also -y.
   --overwrite  READ: replaces an image file that exists, once the new
                image is whole. A READ that fails leaves the old one.
-  --quiet      Shows no progress. Also -q.
+               EXTRACT: replaces files that exist, the same way.
+  --recursive  LIST: lists the directories within too. Also -r.
+  --all        EXTRACT: extracts every file and directory.
+  -C dir       EXTRACT: extracts into dir, which must exist, instead
+               of the current directory. Also --directory=dir.
+  --quiet      Shows no progress, and EXTRACT does not name each
+               file. Also -q.
   --help       Shows the usage. --version shows the version.
 
 Examples
@@ -48,10 +63,18 @@ Examples
     Says whether the disk in A: and DISK1.IMG are the same.
   FDIMG INFO B:
     Shows the format and filesystem of the disk in B:.
+  FDIMG LIST DISK1.IMG --RECURSIVE
+    Lists every file and directory in DISK1.IMG.
+  FDIMG EXTRACT DISK1.IMG --ALL -C C:\GAMES\FOO
+    Copies everything in DISK1.IMG to C:\GAMES\FOO.
+  FDIMG EXTRACT DISK1.IMG README.TXT "*.EXE"
+    Copies README.TXT and the .EXE files of the root directory to the
+    current directory.
 
 Exit status
-  0 when done; 1 when it failed, or a disk could not all be read; 2 for
-  a bad command line; 3 when READ --RECOVER made an image with filled
+  0 when done; 1 when it failed, a disk could not all be read, or
+  files in an image could not all be listed or extracted; 2 for a bad
+  command line; 3 when READ --RECOVER made an image with filled
   sectors; 4 when VERIFY, or WRITE --VERIFY, found differences.
 
 Notes
@@ -75,4 +98,13 @@ Notes
   for --GEOMETRY rather than guess. The image file cannot be on the
   disk being imaged, under its own letter or one given it by SUBST,
   JOIN or ASSIGN, and with one floppy drive it cannot be on A: or B:.
-  FDIMG never reads or writes a fixed disk.
+  FDIMG never reads or writes a fixed disk through the BIOS.
+
+  INFO, LIST and EXTRACT of an image file need no floppy drive: they
+  read the image as a file, wherever it is, and never change it. The
+  image must hold a FAT12 volume with a DOS 2 or later boot sector.
+  EXTRACT keeps each file's date, time and attributes, and makes the
+  directories it needs inside -C's directory. It does not replace a
+  file without --OVERWRITE, and never a read-only, hidden or system
+  one, or the image itself. A file it cannot trust (a damaged chain, a
+  name DOS cannot have) is reported and not extracted; the rest are.

@@ -144,17 +144,23 @@ static int truename(const char *path, char *out)
     return !r.x.cflag && out[0] != '\0';
 }
 
+static int dos_major(void)
+{
+    union REGS r;
+
+    r.x.ax = 0x3000;
+    intdos(&r, &r);
+    return r.h.al;
+}
+
 int sys_path_drive(const char *path)
 {
     static char full[128];
     static char dir[132];
-    union REGS r;
     unsigned n;
     char c;
 
-    r.x.ax = 0x3000;
-    intdos(&r, &r);
-    if (r.h.al < 3) {
+    if (dos_major() < 3) {
         if (path[0] != '\0' && path[1] == ':')
             return (path[0] | 0x20) - 'a';
         return sys_current_drive();
@@ -183,6 +189,27 @@ int sys_path_drive(const char *path)
     if (full[1] != ':' || c < 'a' || c > 'z')
         return PATH_UNKNOWN;
     return c - 'a';
+}
+
+int sys_same_file(const char *a, const char *b)
+{
+    static char full_a[128];
+    static char full_b[128];
+    unsigned i;
+
+    if (dos_major() < 3 || !truename(a, full_a) || !truename(b, full_b))
+        return -1;
+    for (i = 0; full_a[i] != '\0' || full_b[i] != '\0'; i++) {
+        char x = full_a[i], y = full_b[i];
+
+        if (x >= 'a' && x <= 'z')
+            x = (char)(x - 'a' + 'A');
+        if (y >= 'a' && y <= 'z')
+            y = (char)(y - 'a' + 'A');
+        if (x != y)
+            return 0;
+    }
+    return 1;
 }
 
 unsigned long sys_disk_free(int drive)

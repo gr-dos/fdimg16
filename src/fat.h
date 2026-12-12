@@ -80,6 +80,9 @@ unsigned plan_skipped(const struct plan *p);
 /* The cluster sector lba is in, 0 if it is not in one. */
 unsigned plan_cluster(const struct plan *p, unsigned lba);
 
+/* image.c: a copy of the FAT, a buffer the commands share */
+extern unsigned char fatbuf[FAT12_MAX_SECTORS * SECTOR];
+
 /* Cluster n's entry in a copy of the FAT. */
 unsigned fat12_entry(const unsigned char *fat, unsigned n);
 
