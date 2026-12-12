@@ -108,3 +108,5 @@ Notes
   file without --OVERWRITE, and never a read-only, hidden or system
   one, or the image itself. A file it cannot trust (a damaged chain, a
   name DOS cannot have) is reported and not extracted; the rest are.
+  Names with characters beyond ASCII are listed but not extracted:
+  their case is the code page's, so two could be one file.

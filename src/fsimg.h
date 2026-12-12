@@ -60,9 +60,9 @@ struct entry {
 struct dir {
     unsigned first;             /* 0 for the root */
     unsigned cluster;           /* the cluster `index` is in */
-    unsigned clusters;          /* of its chain, so far */
     unsigned long index;        /* the next entry */
     int mark;                   /* mark its clusters as seen (vol_walk) */
+    int checked;                /* its whole chain has been checked */
     int ended;
 };
 
@@ -102,9 +102,18 @@ void dir_begin(struct dir *d, unsigned first, int mark);
  * failed). */
 int dir_next(struct vol *v, struct dir *d, struct entry *e, const char **why);
 
+/* Whether two entries of the directory at `first` have the same name,
+ * which is a damaged directory: which one is meant cannot be told, and
+ * extracted, one would replace the other.  Names are hashed into a
+ * bitmap, and only a name whose bit is already set is looked for among
+ * the entries before it.  Returns a null pointer, or why the directory
+ * cannot be trusted. */
+const char *dir_unique(struct vol *v, unsigned first);
+
 /* Finds the image path `path` ("GAMES\FOO.EXE", either slash; "" for
  * the root, which is given as a directory of first cluster 0).
- * Returns 1 and *e, 0 if it is not there, or -1 and *why. */
+ * Returns 1 and *e, 0 if it is not there, or -1 and *why (a name that
+ * is in its directory twice, too). */
 int vol_lookup(struct vol *v, const char *path, struct entry *e,
                const char **why);
 
@@ -127,5 +136,11 @@ void name_format(const unsigned char *raw, char *out);
 /* Whether the 11 bytes are a name DOS can have and FDIMG can make:
  * returns a null pointer, or why not. */
 const char *name_check(const unsigned char *raw);
+
+/* Whether a name that name_check passes is one EXTRACT makes: one of
+ * ASCII only.  DOS folds the case of characters from 80h by the code
+ * page's table, which the image does not say, so two names that differ
+ * there may be one file's; such names are listed but not extracted. */
+const char *name_extractable(const unsigned char *raw);
 
 #endif

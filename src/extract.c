@@ -250,6 +250,11 @@ int cmd_list(const struct options *o)
     /* Paths are shown from the directory listed. */
     vol_walk(&vol);
     dir_begin(&lv[0].dir, e.first, 1);
+    why = dir_unique(&vol, e.first);
+    if (why != NULL) {
+        list_trouble(o->list_dir != NULL ? o->list_dir : "", why, 1);
+        d = -1;
+    }
     while (d >= 0) {
         r = dir_next(&vol, &lv[d].dir, &e, &why);
         if (r == 0) {
@@ -285,6 +290,11 @@ int cmd_list(const struct options *o)
             continue;
         if (d >= DIR_DEPTH) {
             list_trouble(ipath, "it is too deep to follow", 1);
+            continue;
+        }
+        why = dir_unique(&vol, e.first);
+        if (why != NULL) {
+            list_trouble(ipath, why, 1);
             continue;
         }
         d++;
@@ -469,45 +479,6 @@ static void not_extracted(const char *path, const char *why)
               (char *)NULL);
 }
 
-/* Whether two entries of the directory at `first` have the same name,
- * which is a damaged directory: which one is meant cannot be told, and
- * extracted, one would replace the other.  Names are hashed into a
- * bitmap, and only a name whose bit is already set is looked for among
- * the entries before it.  Returns a null pointer, or why the directory
- * is not to be extracted. */
-static const char *dir_unique(unsigned first)
-{
-    static unsigned char seen[512];
-    struct dir a, b;
-    struct entry e, f;
-    const char *why;
-    int r;
-
-    memset(seen, 0, sizeof seen);
-    dir_begin(&a, first, 0);
-    while ((r = dir_next(&vol, &a, &e, &why)) > 0) {
-        unsigned h = 0, i;
-
-        for (i = 0; i < 11; i++)
-            h = h * 31 + e.raw[i];
-        h &= 4095;
-        if (seen[h >> 3] & (1u << (h & 7))) {
-            dir_begin(&b, first, 0);
-            while ((r = dir_next(&vol, &b, &f, &why)) > 0 &&
-                   b.index < a.index) {
-                if (memcmp(f.raw, e.raw, 11) == 0) {
-                    fsimg_cluster = 0;
-                    return "two of its entries have the same name";
-                }
-            }
-            if (r < 0)
-                return why;
-        }
-        seen[h >> 3] |= (unsigned char)(1u << (h & 7));
-    }
-    return r < 0 ? why : NULL;
-}
-
 /* Makes the destination directories of levels 1 to d that are not yet
  * made.  Returns 0, or the level that could not be made, which has
  * been reported. */
@@ -609,6 +580,8 @@ static int file_ok(const struct entry *e)
 {
     const char *why = e->bad;
 
+    if (why == NULL)
+        why = name_extractable(e->raw);
     if (why == NULL)
         why = vol_chain_check(&vol, e->first, e->size);
     if (why == NULL) {
@@ -796,7 +769,7 @@ int cmd_extract(const struct options *o)
             lv[0].all = 1;      /* "\": the root */
     }
     dir_begin(&lv[0].dir, 0, 1);
-    why = dir_unique(0);
+    why = dir_unique(&vol, 0);
     if (why != NULL) {
         not_extracted("", why);
         d = -1;
@@ -848,7 +821,10 @@ int cmd_extract(const struct options *o)
 
             if (!all && !leads_to())
                 continue;
+            if (e.bad == NULL)
+                e.bad = name_extractable(e.raw);
             if (e.bad != NULL) {
+                fsimg_cluster = 0;
                 not_extracted(ipath, e.bad);
                 continue;
             }
@@ -857,7 +833,7 @@ int cmd_extract(const struct options *o)
                 not_extracted(ipath, "it is too deep to follow");
                 continue;
             }
-            why = dir_unique(e.first);
+            why = dir_unique(&vol, e.first);
             if (why != NULL) {
                 not_extracted(ipath, why);
                 continue;

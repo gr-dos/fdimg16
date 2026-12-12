@@ -340,6 +340,19 @@ void vol_walk(struct vol *v)
     memset(seen_map, 0, sizeof seen_map);
 }
 
+/* Why cluster n cannot be the first of a chain, or a null pointer.
+ * FF0h to FF6h are FAT12's reserved values, so a volume of more than
+ * 4,078 clusters cannot use the clusters of those numbers: they are
+ * refused as such, before the volume's range is asked. */
+static const char *first_why(const struct vol *v, unsigned n)
+{
+    if (n >= 0xFF0 && n < v->plan.clusters + 2)
+        return "its first cluster has a number FAT12 reserves";
+    if (n < 2 || n >= v->plan.clusters + 2)
+        return "its first cluster is not on the volume";
+    return NULL;
+}
+
 int vol_next(const struct vol *v, unsigned n, unsigned *next,
              const char **why)
 {
@@ -351,20 +364,21 @@ int vol_next(const struct vol *v, unsigned n, unsigned *next,
         return -1;
     }
     e = fat12_entry(fatbuf, n);
-    if (e >= 2 && e < v->plan.clusters + 2) {
-        *next = e;
-        return 1;
-    }
+    /* the values with a meaning of their own first, then the volume's */
     if (e >= 0xFF8)
         return 0;
     if (e == 0xFF7)
         *why = "the FAT marks a cluster of it bad";
-    else if (e == 0)
-        *why = "the FAT marks a cluster of it free";
     else if (e >= 0xFF0)
         *why = "the FAT marks a cluster of it reserved";
-    else
+    else if (e == 0)
+        *why = "the FAT marks a cluster of it free";
+    else if (e == 1 || e >= v->plan.clusters + 2)
         *why = "its chain leads off the volume";
+    else {
+        *next = e;
+        return 1;
+    }
     return -1;
 }
 
@@ -379,8 +393,9 @@ const char *vol_chain_check(const struct vol *v, unsigned first,
     fsimg_cluster = first;
     if (size == 0)
         return first == 0 ? NULL : "it is empty, and yet has a cluster";
-    if (first < 2 || first >= v->plan.clusters + 2)
-        return "its first cluster is not on the volume";
+    why = first_why(v, first);
+    if (why != NULL)
+        return why;
     need = (size - 1) / v->cluster_bytes + 1;
     if (need > v->plan.clusters)
         return "it is larger than the volume";
@@ -403,6 +418,36 @@ const char *vol_chain_check(const struct vol *v, unsigned first,
 /* ------------------------------------------------------------------ */
 /* directories */
 
+/* Checks a directory's whole chain, to its end: the clusters after the
+ * entry that ends its entries are the directory's too, and are as
+ * much to be trusted.  With mark, its clusters are marked seen, and
+ * one seen already, in this directory or another, is a loop or a
+ * cross-link. */
+static const char *dir_chain(const struct vol *v, unsigned first, int mark)
+{
+    unsigned n = first, next, count = 0;
+    const char *why;
+    int r;
+
+    for (;;) {
+        fsimg_cluster = n;
+        if (++count > v->plan.clusters)
+            return "its chain goes round in a loop";
+        if (mark) {
+            if (bit(seen_map, n))
+                return "its chain goes round in a loop, or into another "
+                       "directory";
+            set_bit(seen_map, n);
+        }
+        r = vol_next(v, n, &next, &why);
+        if (r < 0)
+            return why;
+        if (r == 0)
+            return NULL;
+        n = next;
+    }
+}
+
 void dir_begin(struct dir *d, unsigned first, int mark)
 {
     memset(d, 0, sizeof *d);
@@ -415,6 +460,14 @@ int dir_next(struct vol *v, struct dir *d, struct entry *e, const char **why)
 {
     unsigned long per = v->cluster_bytes / 32;
 
+    if (d->first != 0 && !d->checked && !d->ended) {
+        *why = dir_chain(v, d->first, d->mark);
+        if (*why != NULL) {
+            d->ended = 1;
+            return -1;
+        }
+        d->checked = 1;
+    }
     while (!d->ended) {
         unsigned long at;
         const unsigned char *p;
@@ -424,30 +477,13 @@ int dir_next(struct vol *v, struct dir *d, struct entry *e, const char **why)
                 break;
             at = v->root_at + d->index * 32;
         } else {
-            if (d->index % per == 0) {
-                if (d->index != 0) {
-                    unsigned next;
-                    int r = vol_next(v, d->cluster, &next, why);
+            /* the chain has been checked: each step is to a cluster */
+            if (d->index % per == 0 && d->index != 0) {
+                unsigned next;
 
-                    if (r < 0)
-                        return -1;
-                    if (r == 0)
-                        break;
-                    d->cluster = next;
-                }
-                fsimg_cluster = d->cluster;
-                if (++d->clusters > v->plan.clusters) {
-                    *why = "its chain goes round in a loop";
-                    return -1;
-                }
-                if (d->mark) {
-                    if (bit(seen_map, d->cluster)) {
-                        *why = "its chain goes round in a loop, or into "
-                               "another directory";
-                        return -1;
-                    }
-                    set_bit(seen_map, d->cluster);
-                }
+                if (vol_next(v, d->cluster, &next, why) <= 0)
+                    break;
+                d->cluster = next;
             }
             at = vol_cluster_at(v, d->cluster) + d->index % per * 32;
         }
@@ -483,9 +519,8 @@ int dir_next(struct vol *v, struct dir *d, struct entry *e, const char **why)
                   ((unsigned long)u16_at(p + 30) << 16);
         fsimg_cluster = 0;
         e->bad = name_check(e->raw);
-        if (e->bad == NULL && (e->attr & 0x10) &&
-            (e->first < 2 || e->first >= v->plan.clusters + 2))
-            e->bad = "its first cluster is not on the volume";
+        if (e->bad == NULL && (e->attr & 0x10))
+            e->bad = first_why(v, e->first);
         return 1;
     }
     d->ended = 1;
@@ -528,7 +563,68 @@ int vol_lookup(struct vol *v, const char *path, struct entry *e,
             return -1;
         if (r == 0)
             return 0;
+        /* and only once: which of two is meant cannot be told */
+        {
+            struct entry f;
+            int r2;
+
+            while ((r2 = dir_next(v, &d, &f, why)) > 0) {
+                if (memcmp(f.raw, want, 11) == 0) {
+                    fsimg_cluster = 0;
+                    *why = "two entries of its directory have its name";
+                    return -1;
+                }
+            }
+            if (r2 < 0)
+                return -1;
+        }
         first = e->first;
         path += n;
     }
+}
+
+const char *dir_unique(struct vol *v, unsigned first)
+{
+    static unsigned char seen[512];
+    struct dir a, b;
+    struct entry e, f;
+    const char *why;
+    int r;
+
+    memset(seen, 0, sizeof seen);
+    dir_begin(&a, first, 0);
+    while ((r = dir_next(v, &a, &e, &why)) > 0) {
+        unsigned h = 0, i;
+
+        for (i = 0; i < 11; i++)
+            h = h * 31 + e.raw[i];
+        h &= 4095;
+        if (seen[h >> 3] & (1u << (h & 7))) {
+            dir_begin(&b, first, 0);
+            while ((r = dir_next(v, &b, &f, &why)) > 0 &&
+                   b.index < a.index) {
+                if (memcmp(f.raw, e.raw, 11) == 0) {
+                    fsimg_cluster = 0;
+                    return "two of its entries have the same name";
+                }
+            }
+            if (r < 0)
+                return why;
+        }
+        seen[h >> 3] |= (unsigned char)(1u << (h & 7));
+    }
+    return r < 0 ? why : NULL;
+}
+
+const char *name_extractable(const unsigned char *raw)
+{
+    unsigned i;
+
+    for (i = 0; i < 11; i++) {
+        if (raw[i] >= 0x80)
+            return "its name has a character beyond ASCII, whose case "
+                   "depends on the code page: it could be another "
+                   "name's file";
+    }
+    return NULL;
 }

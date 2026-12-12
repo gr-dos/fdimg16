@@ -421,10 +421,11 @@ files are listed under their short names, as DOS shows them), `.` and
 directories.
 
 `LIST` also checks what it lists, from the FAT alone, without reading
-the files: every file's chain must be sound (see Damage). An entry that
-is not is listed with the reason after it, a directory that cannot be
-read says so, the reasons are on standard error too, and a `Damaged`
-line counts them; the status is then 1.
+the files: every file's chain must be sound, and every directory it
+lists sound and without a name twice (see Damage). An entry that is not
+is listed with the reason after it, a directory that cannot be listed
+says so, the reasons are on standard error too, and a `Damaged` line
+counts them; the status is then 1.
 
 ### EXTRACT
 
@@ -486,8 +487,22 @@ Nothing in an image is trusted. A file is extracted only if:
   `PRN`, `AUX`, `NUL`, `CLOCK$`, `COM1` to `COM9`, `LPT1` to `LPT9`,
   with any extension). A name in an image therefore cannot reach
   outside the directory it is extracted to.
+- its name is ASCII. Characters from 80h are the code page's, and so is
+  their case: DOS folds a name to upper case by the country's table
+  when it opens or makes a file, so two names that differ only there
+  (`ü` and `Ü` in code page 437, 81h and 9Ah) may be the same file to
+  the DOS that extracts them, and one would replace the other. The
+  image does not say which code page it was written in, so such names
+  are listed but not extracted, files and directories alike, and
+  names and wildcards on the command line are matched by ASCII case
+  alone. Within ASCII no two valid names are one file: a name in an
+  image is valid only in upper case.
 - its chain of clusters is sound: each step is to a cluster of the
-  volume, never to one the FAT marks free, bad (FF7h) or reserved, and
+  volume, never to one the FAT marks free, bad (FF7h) or reserved
+  (FF0h to FF6h, which are reserved values before they are cluster
+  numbers: a volume of more than 4,078 clusters, near FAT12's limit,
+  cannot use the clusters numbered so, and a chain to one, or a file
+  or directory that begins at one, is refused), and
   the chain ends exactly where the file's size says it does: not before
   (a chain cut short) and not after (lost clusters, or a loop). An
   empty file has no cluster.
@@ -496,11 +511,15 @@ Nothing in an image is trusted. A file is extracted only if:
   of no chain, so no file through it is extracted. `INFO` says how many
   clusters the copies disagree on.
 
-A directory is followed only if its chain is sound in the same way, it
-has no cluster that another directory has (a loop back to a directory
-above it, or a cross-link), it is no deeper than DOS's paths allow (32
-levels), and its paths are not too long for DOS. One in which two
-entries have the same name is not extracted at all: which is meant
+A directory is followed only if its whole chain is sound in the same
+way, to its end and not only as far as the entry that ends its entries
+(the clusters after that are its own too, and a loop or a bad cluster
+there is damage all the same); it has no cluster that another
+directory has (a loop back to a directory above it, or a cross-link);
+it is no deeper than DOS's paths allow (32 levels); and its paths are
+not too long for DOS. One in which two entries have the same name is
+not listed or extracted at all, and a name or path given on the
+command line through such a name is refused: which entry is meant
 cannot be told, and one would replace the other. Two files that share
 clusters (a cross-link between files) are not detected; each is
 extracted with what its chain holds.

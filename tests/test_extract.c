@@ -938,8 +938,13 @@ static void test_damaged_files(void)
     fs_file(&f, 0, "A*      TXT", 10, 6, 0);
     fs_file(&f, 0, "..      TXT", 10, 7, 0);
     fs_file(&f, 0, "        TXT", 10, 8, 0);
-    fs_file(&f, 0, "\x05" "E5     TXT", 10, 10, 0);     /* E5h: allowed */
-    fs_file(&f, 0, "\x8E" "NDERUNGTXT", 10, 11, 0);     /* code page */
+    /* valid names, listed, but not extracted: their case is the code
+     * page's, so two of them may be one file's to DOS */
+    fs_file(&f, 0, "\x05" "E5     TXT", 10, 10, 0);     /* E5h */
+    fs_file(&f, 0, "\x8E" "NDERUNGTXT", 10, 11, 0);
+    fs_file(&f, 0, "\x81" "       TXT", 10, 13, 0);     /* u umlaut, */
+    fs_file(&f, 0, "\x9A" "       TXT", 10, 14, 0);     /* and upper */
+    fs_dir(&f, 0, "\x84" "DIR       ", 1);
     fs_file(&f, 0, "COM0       ", 10, 12, 0);           /* no device */
     {
         static const struct damage d[] = {
@@ -953,10 +958,28 @@ static void test_damaged_files(void)
             { ".TXT", "it has no name" },
         };
 
-        check_damaged(&f, d, sizeof d / sizeof d[0], 4);
-        CHECK(holds(o_("\xE5" "E5.TXT"), 10, 10));
-        CHECK(holds(o_("\x8E" "NDERUNG.TXT"), 10, 11));
+        check_damaged(&f, d, sizeof d / sizeof d[0], 2);
         CHECK(holds(o_("COM0"), 10, 12));
+        CHECK(has(err, "cannot extract \xE5" "E5.TXT: its name has a "
+                       "character beyond ASCII"));
+        CHECK(has(err, "cannot extract \x8E" "NDERUNG.TXT: its name has a "
+                       "character beyond ASCII"));
+        CHECK(has(err, "cannot extract \x84" "DIR: its name has a "
+                       "character beyond ASCII"));
+        CHECK(!exists(o_("\x84" "DIR")));
+        /* --overwrite or not, neither of two such names replaces the
+         * other */
+        CHECK(run("extract", img, "\x81.TXT", "\x9A.TXT", "-C", outdir,
+                  "--overwrite", NULL) == EXIT_ERROR);
+        CHECK(has(out, "Files extracted:          0\n"));
+        CHECK(has(out, "Not extracted:            2\n"));
+        CHECK(count_files(outdir) == 2);
+        /* LIST shows them, and finds nothing wrong with them */
+        CHECK(run("list", img, "\x8E" "nderung.txt", NULL) == EXIT_ERROR);
+        CHECK(has(err, "is not a directory"));
+        CHECK(run("list", img, NULL) == EXIT_ERROR);
+        CHECK(has(out, "  \x8E" "NDERUNG.TXT\n"));
+        CHECK(!has(err, "NDERUNG"));
     }
     fs_free(&f);
 }
@@ -999,13 +1022,19 @@ static void test_damaged_dirs(void)
             { "LOOP", "its chain goes round in a loop" },
             { "PARENT\\BACK", "its chain goes round in a loop" },
             { "NOWHERE", "its first cluster is not on the volume" },
+            { "TWICE", "two of its entries have the same name" },
         };
 
         check_damaged(&f, d, sizeof d / sizeof d[0], 1);
-        CHECK(has(err, "cannot extract TWICE: two of its entries have the "
-                       "same name"));
         CHECK(!exists(o_("TWICE")));
         CHECK(is_dir(o_("PARENT/CHILD")));
+        /* a name twice is not looked through, or taken for either */
+        CHECK(run("list", img, "twice", NULL) == EXIT_ERROR);
+        CHECK(has(err, "twice: two of its entries have the same name"));
+        CHECK(run("extract", img, "TWICE\\SAME.TXT", "-C", outdir, NULL) ==
+              EXIT_ERROR);
+        CHECK(has(err, "two entries of its directory have its name"));
+        CHECK(has(err, "Nothing was extracted."));
         CHECK(run("list", img, "nowhere", NULL) == EXIT_ERROR);
         CHECK(has(err, "cannot list nowhere: its first cluster is not on "
                        "the volume"));
@@ -1057,6 +1086,98 @@ static void test_damaged_dirs(void)
     CHECK(has(err, "too deep to follow"));
     CHECK(holds(o_("GOOD.TXT"), 100, 9));
     CHECK(image_unchanged(&f));
+    fs_free(&f);
+}
+
+/* A directory's whole chain is checked, not only as far as its entries
+ * go: an end marker in its first entry does not end the check. */
+static void test_dir_chains(void)
+{
+    struct fs f;
+    unsigned list[4], c;
+
+    fs_new(&f, &layouts[6]);
+    fs_file(&f, 0, "GOOD    TXT", 100, 9, 0);
+    /* empty, with not even . and .., and a first cluster that is not
+     * the directory's */
+    c = fs_take(&f, 1, 0, list);
+    memset(cl(&f, c), 0, SECTOR);
+    fs_set(&f, c, 0);
+    fs_put(&f, 0, "FREE       ", 0x10, c, 0);
+    c = fs_take(&f, 1, 0, list);
+    memset(cl(&f, c), 0, SECTOR);
+    fs_set(&f, c, 0xFF7);
+    fs_put(&f, 0, "BAD        ", 0x10, c, 0);
+    c = fs_take(&f, 1, 0, list);
+    memset(cl(&f, c), 0, SECTOR);
+    fs_set(&f, c, 0xFF3);
+    fs_put(&f, 0, "RESERVED   ", 0x10, c, 0);
+    /* two clusters, its entries in the first: the copies disagree
+     * about the last; and one whose second loops */
+    c = fs_dir(&f, 0, "DIFFER     ", 2);
+    fs_set_copy(&f, 1, c + 1, 0xFF8);
+    c = fs_dir(&f, 0, "LOOP       ", 2);
+    fs_set(&f, c + 1, c + 1);
+    /* and one whose second cluster, after its entries, is another
+     * directory's */
+    c = fs_dir(&f, 0, "GOODDIR    ", 2);
+    fs_set(&f, fs_dir(&f, 0, "CROSS      ", 2) + 1, c + 1);
+    {
+        static const struct damage d[] = {
+            { "FREE", "the FAT marks a cluster of it free" },
+            { "BAD", "the FAT marks a cluster of it bad" },
+            { "RESERVED", "the FAT marks a cluster of it reserved" },
+            { "DIFFER", "the copies of the FAT disagree about a cluster "
+                        "of it" },
+            { "LOOP", "its chain goes round in a loop" },
+            { "CROSS", "its chain goes round in a loop, or into another "
+                       "directory" },
+        };
+
+        check_damaged(&f, d, sizeof d / sizeof d[0], 1);
+        CHECK(is_dir(o_("GOODDIR")));
+        CHECK(!exists(o_("FREE")) && !exists(o_("DIFFER")) &&
+              !exists(o_("LOOP")));
+        CHECK(run("list", img, "differ", NULL) == EXIT_ERROR);
+        CHECK(run("extract", img, "LOOP", "-C", outdir, NULL) == EXIT_ERROR);
+    }
+    fs_free(&f);
+}
+
+/* A volume of nearly as many clusters as FAT12 has: clusters FF0h and
+ * up are FAT12's reserved values, not clusters to go to, even where
+ * the volume has clusters of those numbers. */
+static void test_reserved_numbers(void)
+{
+    static const struct layout near = { { 103, 2, 20 }, 1, 1, 2, 224, 12,
+                                        0xF0 };
+    struct fs f;
+    unsigned c;
+
+    fs_new(&f, &near);
+    CHECK(layout_clusters(&near) == 4081);  /* clusters 2 to FF2h */
+    fs_file(&f, 0, "GOOD    TXT", 100, 9, 0);
+    f.next = 0xFEC;
+    fs_file(&f, 0, "BELOW   TXT", 3 * SECTOR, 1, 0);   /* FECh to FEEh */
+    fs_file(&f, 0, "INTO    TXT", 3 * SECTOR, 2, 0);   /* FEFh to FF1h */
+    fs_put(&f, 0, "AT      TXT", 0x20, 0xFF1, 10);
+    fs_set(&f, 0xFF1, 0xFFF);
+    c = 0xFF2;
+    memset(cl(&f, c), 0, SECTOR);
+    fs_set(&f, c, 0xFFF);
+    fs_put(&f, 0, "DIR        ", 0x10, c, 0);
+    {
+        static const struct damage d[] = {
+            { "INTO.TXT", "the FAT marks a cluster of it reserved" },
+            { "AT.TXT", "its first cluster has a number FAT12 reserves" },
+            { "DIR", "its first cluster has a number FAT12 reserves" },
+        };
+
+        check_damaged(&f, d, sizeof d / sizeof d[0], 2);
+        CHECK(holds(o_("BELOW.TXT"), 3 * SECTOR, 1));
+        CHECK(run("info", img, NULL) == EXIT_OK);
+        CHECK(has(out, "Filesystem    FAT12, 4081 clusters of 1 sector"));
+    }
     fs_free(&f);
 }
 
@@ -1302,6 +1423,8 @@ int main(void)
     test_attributes();
     test_damaged_files();
     test_damaged_dirs();
+    test_dir_chains();
+    test_reserved_numbers();
     test_bad_images();
     test_write_failures();
     test_usage();
